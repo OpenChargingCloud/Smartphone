@@ -129,13 +129,14 @@ phone - it is whose money is charged:
 **Where the account stands.** An EMP may let a new account in only once its
 operator did (the EMP's `contracts.approveDrivers`), and may suspend one. It
 says so in the `account` of `GET /api/v1/tickets` - `state` `active`,
-`pending` or `suspended`, a `message` for the driver, and the `limits` of its
-tickets. An account that waits is kept all the same, without an account key:
+`pending` or `suspended`, a `message` for the driver, the `limits` of its
+tickets, and the `conditions` they have to say. An account that waits is kept all the same, without an account key:
 the EMP certifies none until it is let in, and the phone asks for one at the
 first start after. One that is not let in gets no ticket, and the driver is
 told why in the EMP's words - on the provider page as well, which asks the EMP
 whenever it is opened. An EMP that says nothing of the account is one from
-before accounts had a state: the account is let in, its tickets unlimited.
+before accounts had a state: the account is let in, its tickets unlimited and
+good everywhere.
 
 
 ## Path A - Choosing a charging station on the map
@@ -185,10 +186,12 @@ point, with the search above the map, and goes on as in Path A.
 Right before the start, **one ticket per start**:
 
 1. **[App]** makes a ticket key for this start alone, and writes the ticket in
-   deterministic CBOR: its id, the EMP, that key, good from now for an hour -
-   and the **limits** the driver chose for this start, where any: at most so
-   much energy (`kWh`: 10, 20, 40 or 60) and at most so long (`minutes`: 30,
-   60, 120 or 240).
+   deterministic CBOR, version 2 of
+   [Charging Tickets](https://github.com/OpenChargingTechnology/Whitepapers/blob/master/ChargingTickets/README.md):
+   its id, the EMP, that key, good from now for an hour - the **limits** the
+   driver chose for this start, where any: at most so much energy (`kWh`: 10,
+   20, 40 or 60) and at most so long (`minutes`: 30, 60, 120 or 240) - and the
+   **conditions** the EMP requires of the account, where it requires any.
 2. **[App]** signs it twice, as a COSE_Sign with ES256: by the ticket key
    (kid `"ticket"`) and by the account key (kid the SHA-256 of its
    certificate), and sends it (`POST /api/v1/tickets`).
@@ -212,6 +215,18 @@ and a limit of the power (`kW`) is the EMP's, the same for every driver of it.
 A ticket with which nothing was started is taken back at once
 (`POST /api/v1/tickets/{id}/revoke`): it would count among the open tickets
 until it runs out.
+
+**The EMP's conditions.** The EMP may require where a ticket of the account
+may be used - of one `current`, `AC` or `DC`, in some `countries`, with some
+`cpos`, at some `evses` - and refuses a ticket that does not say them, or
+allows more. It adds none on its own: the ticket key signs what the ticket
+says. So the app writes them as the EMP said them, and nothing narrower - a
+ticket held to the EVSE of this start would be one of a kind, and a
+fingerprint of its driver. Where they rule the EVSE out by its id - of another
+CPO, or not among the EVSEs - the app asks for no ticket and says so; the
+current and the country the EMP checks at the start, and refuses it with 409
+where one does not hold. A condition the app does not know it cannot write,
+and asks for no ticket at all: the provider page says which.
 
 **Taken back.** The EMP's operator may take a ticket back, or suspend the
 account, which takes back its open tickets: no start is made with it any more,

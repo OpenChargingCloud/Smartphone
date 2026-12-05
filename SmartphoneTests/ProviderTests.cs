@@ -1095,6 +1095,116 @@ namespace cloud.charging.open.Smartphone.Tests
 
         #endregion
 
+        #region TicketsSayTheConditionsTheProviderRequires()
+
+        /// <summary>
+        /// A provider that requires conditions of the tickets of the account:
+        /// the ticket is of version 2 and says them as the provider said them -
+        /// no narrower, and nothing added -, and the page shows them.
+        /// </summary>
+        [Test]
+        public async Task TicketsSayTheConditionsTheProviderRequires()
+        {
+
+            var (admin, driver) = await WithAnAccount();
+
+            using var _admin = admin;
+            using var _driver = driver;
+
+            var point = FreePoints().First();
+
+            emsp!.AccountConditions("phone1", new JObject(new JProperty("current", "AC"), new JProperty("countries", new JArray("DE", "AT")), new JProperty("evses", new JArray(point.EVSE.EVSEId))));
+
+            var (status, started) = await Send(driver, HttpMethod.Post, "api/v1/charging/sessions", new { locationId = point.Location.Id, evseUid = point.EVSE.Uid });
+
+            Assert.That(status, Is.EqualTo(HttpStatusCode.Created), started.ToString());
+
+            var payload     = PayloadOf(emsp.Tickets[^1].Issued);
+            var conditions  = Of(payload, "conditions");
+
+            (_, var seen) = await Send(driver, HttpMethod.Get, "api/v1/provider");
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(Of(payload, "v").AsInt64(),                                                    Is.EqualTo(2));
+                Assert.That(Of(conditions, "current").AsText(),                                            Is.EqualTo("AC"));
+                Assert.That(Of(conditions, "countries").AsArray().Select(entry => entry.AsText()),         Is.EqualTo(new[] { "DE", "AT" }));
+                Assert.That(Of(conditions, "evses").AsArray().Select(entry => entry.AsText()),             Is.EqualTo(new[] { point.EVSE.EVSEId }));
+                Assert.That(conditions.TryGetValue(CBORValue.FromText("cpos"), out _),                     Is.False, "a condition the provider does not require was added");
+                Assert.That(seen["standing"]!["conditions"]!["countries"]!.Values<String>(),               Is.EqualTo(new[] { "DE", "AT" }), seen.ToString());
+            }
+
+        }
+
+        #endregion
+
+        #region NoTicketIsAskedForWhereTheConditionsRuleTheEVSEOut()
+
+        /// <summary>
+        /// A provider whose tickets of the account charge at other EVSEs
+        /// alone: "Charge now!" is refused, saying so, and no ticket is asked
+        /// for - it would be good for nothing here, and count among the
+        /// account's open tickets.
+        /// </summary>
+        [Test]
+        public async Task NoTicketIsAskedForWhereTheConditionsRuleTheEVSEOut()
+        {
+
+            var (admin, driver) = await WithAnAccount();
+
+            using var _admin = admin;
+            using var _driver = driver;
+
+            emsp!.AccountConditions("phone1", new JObject(new JProperty("evses", new JArray("DE*ZZZ*E9*9"))));
+
+            var point = FreePoints().First();
+
+            var (status, refused) = await Send(driver, HttpMethod.Post, "api/v1/charging/sessions", new { locationId = point.Location.Id, evseUid = point.EVSE.Uid });
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(status,                                 Is.EqualTo(HttpStatusCode.BadGateway), refused.ToString());
+                Assert.That(refused["error"]?.Value<String>(),      Does.Contain("DE*ZZZ*E9*9").And.Contain(point.EVSE.EVSEId));
+                Assert.That(emsp.Tickets,                           Is.Empty, "a ticket was asked for that is good for nothing here");
+            }
+
+        }
+
+        #endregion
+
+        #region NoTicketIsAskedForWithAConditionThePhoneDoesNotKnow()
+
+        /// <summary>
+        /// A provider that requires a condition this phone does not know: it
+        /// could not write it, and the provider would refuse every ticket
+        /// without - so none is asked for, and the driver is told why.
+        /// </summary>
+        [Test]
+        public async Task NoTicketIsAskedForWithAConditionThePhoneDoesNotKnow()
+        {
+
+            var (admin, driver) = await WithAnAccount();
+
+            using var _admin = admin;
+            using var _driver = driver;
+
+            emsp!.AccountConditions("phone1", new JObject(new JProperty("tariff", "night")));
+
+            var point = FreePoints().First();
+
+            var (status, refused) = await Send(driver, HttpMethod.Post, "api/v1/charging/sessions", new { locationId = point.Location.Id, evseUid = point.EVSE.Uid });
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(status,                                 Is.EqualTo(HttpStatusCode.BadGateway), refused.ToString());
+                Assert.That(refused["error"]?.Value<String>(),      Does.Contain("does not know: tariff"));
+                Assert.That(emsp.Tickets,                           Is.Empty);
+            }
+
+        }
+
+        #endregion
+
         #region ATicketNothingWasStartedWithIsTakenBack()
 
         /// <summary>

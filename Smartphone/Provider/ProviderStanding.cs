@@ -30,23 +30,26 @@ namespace cloud.charging.open.Smartphone.Provider
     /// Where the account of this phone stands at its e-mobility provider, as
     /// the provider said the last time it was asked (<c>GET /api/v1/tickets</c>,
     /// its "account"): let in, waiting to be let in, or suspended, a sentence
-    /// for the driver where it is not let in, and the most a charging ticket
-    /// of the account may promise.
+    /// for the driver where it is not let in, the most a charging ticket of
+    /// the account may promise, and where its tickets have to say they may be
+    /// used.
     /// </summary>
     /// <remarks>
     /// A provider that says nothing of the account is one from before
     /// accounts had a state: the account is let in, and its tickets are
-    /// unlimited.
+    /// unlimited and good everywhere.
     /// </remarks>
     /// <param name="State">"active", "pending" or "suspended".</param>
     /// <param name="Reason">Why the operator suspended it, where it said.</param>
     /// <param name="Message">What the provider tells the driver of it, where it is not let in.</param>
     /// <param name="Limits">The most a ticket of the account may promise.</param>
+    /// <param name="Conditions">Where a ticket of the account has to say it may be used.</param>
     /// <param name="ReceivedAt">When the phone was told.</param>
     public sealed record ProviderStanding(String               State,
                                           String?              Reason,
                                           String?              Message,
                                           AccountTicketLimits  Limits,
+                                          TicketConditions     Conditions,
                                           DateTimeOffset       ReceivedAt)
     {
 
@@ -84,12 +87,13 @@ namespace cloud.charging.open.Smartphone.Provider
         {
 
             if (Tickets?["account"] is not JObject account)
-                return new ProviderStanding("active", null, null, AccountTicketLimits.None, Now);
+                return new ProviderStanding("active", null, null, AccountTicketLimits.None, TicketConditions.None, Now);
 
             return new ProviderStanding(account.Value<String>("state") is { Length: > 0 } state ? state : "active",
                                         account.Value<String>("reason"),
                                         account.Value<String>("message"),
                                         AccountTicketLimits.Parse(account["limits"]),
+                                        TicketConditions.Parse(account["conditions"]),
                                         Now);
 
         }
@@ -107,6 +111,7 @@ namespace cloud.charging.open.Smartphone.Provider
                     new JProperty("reason",      Reason),
                     new JProperty("message",     WhyNotActive),
                     new JProperty("limits",      Limits.ToJSON()),
+                    new JProperty("conditions",  Conditions.ToJSON()),
                     new JProperty("receivedAt",  ReceivedAt.ToString("o")));
 
         #endregion

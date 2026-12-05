@@ -32,7 +32,7 @@ const phone1: ProviderSettings = {
                          notBefore: '2026-10-28T11:59:00Z', notAfter: '2028-10-28T11:59:00Z' },
         ticketIssuer:  { subject: 'CN=Ticket issuer', fingerprint: '0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0', notAfter: '2031-10-28T00:00:00Z' }
     },
-    standing:        { state: 'active', reason: null, message: null, limits: { maxKWh: 25, maxOpenTickets: 2 }, receivedAt: '2026-10-28T12:00:00Z' },
+    standing:        { state: 'active', reason: null, message: null, limits: { maxKWh: 25, maxOpenTickets: 2 }, conditions: { current: 'AC', countries: [ 'DE', 'AT' ] }, receivedAt: '2026-10-28T12:00:00Z' },
     ticketValidity:  60,
     directory:       '/somewhere/provider'
 };
@@ -41,7 +41,7 @@ const phone1: ProviderSettings = {
 const waiting: ProviderSettings = {
     ...phone1,
     account:   { ...phone1.account!, accountKey: null },
-    standing:  { state: 'pending', reason: null, message: 'Your account waits for the operator of this EMSP to let it in.', limits: {}, receivedAt: '2026-10-28T12:00:00Z' }
+    standing:  { state: 'pending', reason: null, message: 'Your account waits for the operator of this EMSP to let it in.', limits: {}, conditions: {}, receivedAt: '2026-10-28T12:00:00Z' }
 };
 
 let current = none;
@@ -100,6 +100,8 @@ describe('the e-mobility provider', () => {
         assert.match(text, /CN=Ticket issuer/);
         assert.match(text, /good for\s+60 minutes/);
         assert.match(text, /25 kWh at the most, 2 open at once at the most/);
+        assert.match(text, /AC alone, in DE, AT/);
+        assert.equal(root.querySelector('#provider-unknown-conditions'), null, 'conditions this phone knows were said to be unknown');
         assert.equal(root.querySelector('#provider-standing'), null, 'an account that is let in has nothing to be told');
         assert.match(root.querySelector('#provider-note')!.textContent!, /has the account 'phone1'/);
 
@@ -139,6 +141,18 @@ describe('the e-mobility provider', () => {
         assert.match(root.querySelector('#provider-standing')!.textContent!, /waits for the operator of this EMSP/);
         assert.match(root.textContent!, /waits to be let in by the provider's operator/);
         assert.match(root.querySelector('#provider-no-key')!.textContent!, /None yet/);
+
+    });
+
+    it('says that the provider requires a condition this phone does not know', async () => {
+
+        current = { ...phone1, standing: { ...phone1.standing!, conditions: { countries: [ 'DE' ], unknown: [ 'tariff' ] } } };
+
+        const root = await open(providerPage, '/configuration/provider', [ 'provider:read' ],
+                                smartphone, root => root.querySelector('.provider-account') !== null);
+
+        assert.match(root.querySelector('#provider-unknown-conditions')!.textContent!, /tariff, which this phone does not know/);
+        assert.match(root.textContent!, /in DE/);
 
     });
 

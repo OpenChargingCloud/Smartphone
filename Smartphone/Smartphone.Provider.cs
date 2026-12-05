@@ -584,8 +584,10 @@ namespace cloud.charging.open.Smartphone
         /// signed by its key and the provider's, the account's signature gone.
         /// Kept, with its key. With the limits the driver chose for this
         /// start, where any, held to those of the account at the provider:
-        /// part of what both sign. Asked for only where the provider lets the
-        /// account in - which it is asked first.
+        /// part of what both sign - as are the conditions the provider
+        /// requires of the account's tickets, where it requires any. Asked for
+        /// only where the provider lets the account in - which it is asked
+        /// first -, and not for an EVSE its conditions rule out.
         /// </summary>
         public async Task<(IssuedTicket? Ticket, String? Error)> TicketForStartAsync(String             EVSEId,
                                                                                     TicketLimits?      Limits             = null,
@@ -609,6 +611,14 @@ namespace cloud.charging.open.Smartphone
             if (!account.IsCertified)
                 return (null, $"{account.Party} let the account in, and certified no account key of this phone: {notAsked}");
 
+            var conditions = standing.Conditions;
+
+            if (conditions.WhyNotWritable is String unwritable)
+                return (null, $"{account.Party} issues no charging ticket for {EVSEId}: {unwritable}.");
+
+            if (conditions.WhyNotAt(EVSEId) is String notHere)
+                return (null, $"{account.Party} issues no charging ticket for {EVSEId}: {notHere}.");
+
             Limits = standing.Limits.Within(Limits, out var heldTo);
 
             if (heldTo is not null)
@@ -620,7 +630,7 @@ namespace cloud.charging.open.Smartphone
 
             var now       = DateTimeOffset.FromUnixTimeSeconds(TimeProvider.GetUtcNow().ToUnixTimeSeconds());
             var id        = RandomNumberGenerator.GetBytes(16);
-            var payload   = ChargingTickets.Payload(id, account.Party, ticketKey, now, now + ChargingTickets.Validity, Limits);
+            var payload   = ChargingTickets.Payload(id, account.Party, ticketKey, now, now + ChargingTickets.Validity, Limits, conditions);
             var kid       = Convert.FromHexString(account.AccountCertificateId);
             var request   = ChargingTickets.Request(payload, ticketKey, accountKey, kid);
 
@@ -654,7 +664,7 @@ namespace cloud.charging.open.Smartphone
             if (!TryWriteOwnerOnly(TicketFile(ticket.Id), ticket.ToStorageJSON(), out var error))
                 return (null, $"The charging ticket for {EVSEId} could not be kept, and with it its key: {error}");
 
-            Log.Info($"{account.Party} issued the charging ticket {ticket.Id} for {EVSEId}, good until {ticket.NotAfter:o}{(Limits is not null ? $" and limited to {Limits.InWords}" : "")}: its key {ticket.KeyThumbprint[..16]}…, " +
+            Log.Info($"{account.Party} issued the charging ticket {ticket.Id} for {EVSEId}, good until {ticket.NotAfter:o}{(Limits is not null ? $" and limited to {Limits.InWords}" : "")}{(!conditions.IsEmpty ? $", {conditions.InWords}" : "")}: its key {ticket.KeyThumbprint[..16]}…, " +
                      "signed by the provider's ticket issuer and not by the account.",
                      "provider", "charging");
 

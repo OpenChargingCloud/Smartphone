@@ -88,6 +88,7 @@ namespace cloud.charging.open.Smartphone.Tests
         private          Int32                                                                                      ticketReads;
         private readonly ConcurrentDictionary<String, (String State, String? Reason)>                               accountStates  = new();
         private readonly ConcurrentDictionary<String, JObject>                                                      accountLimits  = new();
+        private readonly ConcurrentDictionary<String, JObject>                                                      accountConditions = new();
         private readonly ConcurrentDictionary<String, DateTimeOffset>                                               ticketExpiry   = new();
         private readonly ConcurrentDictionary<String, (DateTimeOffset At, String By)>                               revokedTickets = new();
 
@@ -236,6 +237,15 @@ namespace cloud.charging.open.Smartphone.Tests
         public void AccountLimits(String Username, JObject Limits)
 
             => accountLimits[Username] = Limits;
+
+        /// <summary>
+        /// Where a ticket of the given driver has to say it may be used:
+        /// current, countries, cpos, evses - each where it is required. A
+        /// ticket has to name each, and allow no more.
+        /// </summary>
+        public void AccountConditions(String Username, JObject Conditions)
+
+            => accountConditions[Username] = Conditions;
 
         /// <summary>
         /// A ticket taken back: no start with it any more, and the starts made
@@ -547,7 +557,8 @@ namespace cloud.charging.open.Smartphone.Tests
                              new JProperty("state",    accountStates.TryGetValue(user, out var account) ? account.State : "active"),
                              new JProperty("reason",   account.Reason),
                              new JProperty("message",  WhyNotActive(user)),
-                             new JProperty("limits",   accountLimits.TryGetValue(user, out var limits) ? limits : new JObject())
+                             new JProperty("limits",   accountLimits.TryGetValue(user, out var limits) ? limits : new JObject()),
+                             new JProperty("conditions", accountConditions.TryGetValue(user, out var conditions) ? conditions : new JObject())
                          )));
 
             return JSON(Request, HTTPStatusCode.OK, json);
@@ -647,8 +658,8 @@ namespace cloud.charging.open.Smartphone.Tests
             try
             {
 
-                if (Of(payload, CBORValue.FromText("typ")).AsText() != ChargingTickets.Type || Of(payload, CBORValue.FromText("v")).AsInt64() != ChargingTickets.Version)
-                    return Refused(Request, "It is no charging ticket of version 1.");
+                if (Of(payload, CBORValue.FromText("typ")).AsText() != ChargingTickets.Type || Of(payload, CBORValue.FromText("v")).AsInt64() != 2)
+                    return Refused(Request, "It is no charging ticket of version 2.");
 
                 if (Of(payload, CBORValue.FromText("id")).AsBytes().Length != 16)
                     return Refused(Request, "A ticket's id is 16 bytes.");
@@ -688,6 +699,36 @@ namespace cloud.charging.open.Smartphone.Tests
                         return Refused(Request, $"You hold {open} ticket(s) that are not over, and that is as many as you may: take one back, or wait until one is over.");
 
                 }
+
+                #endregion
+
+                #region The conditions: known, and those the account has to say
+
+                var hasConditions  = payload.TryGetValue(CBORValue.FromText("conditions"), out var given);
+                var named          = hasConditions
+                                         ? given.AsMap().ToDictionary(condition => condition.Key.AsText(), condition => condition.Value)
+                                         : [];
+
+                if (hasConditions && named.Count == 0)
+                    return Refused(Request, "A ticket's \"conditions\" name one condition at least - or are left out.");
+
+                if (named.Keys.FirstOrDefault(name => name is not ("current" or "countries" or "cpos" or "evses")) is String strange)
+                    return Refused(Request, $"The ticket names a condition this EMSP does not know: \"{strange}\".");
+
+                if (accountConditions.TryGetValue(user, out var required))
+                    foreach (var (name, value) in required)
+                    {
+
+                        if (!named.TryGetValue(name, out var said))
+                            return Refused(Request, $"The tickets of this account have to say \"{name}\".");
+
+                        var allowed = value is JArray list ? list.Select(entry => entry.Value<String>()!).ToArray() : [ value!.Value<String>()! ];
+                        var saying  = said.Kind == CBORValueKind.Array ? said.AsArray().Select(entry => entry.AsText()).ToArray() : [ said.AsText() ];
+
+                        if (saying.Any(entry => !allowed.Contains(entry)))
+                            return Refused(Request, $"The tickets of this account say no more of \"{name}\" than {String.Join(", ", allowed)}.");
+
+                    }
 
                 #endregion
 
@@ -802,6 +843,14 @@ namespace cloud.charging.open.Smartphone.Tests
 
                     if (payload.TryGetValue(CBORValue.FromText("evse"), out var evse) is false || !evse.TryGetText(out var evseId))
                         return Refused(Request, "A start request names its EVSE.");
+
+                    // The conditions of the ticket, at the EVSE: of them, this
+                    // EMSP knows the EVSEs - the rest it would ask its CPOs.
+                    if (CBORValue.Parse(COSESign.Parse(ticket).Payload ?? []) is var ticketPayload &&
+                        ticketPayload.TryGetValue(CBORValue.FromText("conditions"), out var conditions) &&
+                        conditions.TryGetValue(CBORValue.FromText("evses"), out var evses) &&
+                        !evses.AsArray().Any(entry => entry.AsText() == evseId))
+                        return JSON(Request, HTTPStatusCode.Conflict, new JObject(new JProperty("error", $"The ticket charges at {String.Join(", ", evses.AsArray().Select(entry => entry.AsText()))} alone, and not at '{evseId}'.")));
 
                     var token          = "T-" + Convert.ToHexString(RandomNumberGenerator.GetBytes(8));
                     var authRef        = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(16));

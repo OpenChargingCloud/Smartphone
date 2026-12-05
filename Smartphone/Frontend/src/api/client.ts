@@ -420,6 +420,19 @@ export interface AccountTicketLimits {
     maxOpenTickets?:   number;
 }
 
+/**
+ * Where a ticket of the account has to say it may be used, as its provider
+ * requires: each that is given, and of a list one entry. "unknown" names
+ * those this phone does not know - and cannot write.
+ */
+export interface TicketConditions {
+    current?:    'AC' | 'DC';
+    countries?:  string[];
+    cpos?:       string[];
+    evses?:      string[];
+    unknown?:    string[];
+}
+
 /** Where the account stands at its provider, as it said the last time it was asked. */
 export interface ProviderStanding {
     /** active, pending or suspended. */
@@ -428,6 +441,7 @@ export interface ProviderStanding {
     /** Why the account may ask for nothing now, for the driver - null where it may. */
     message:     string | null;
     limits:      AccountTicketLimits;
+    conditions:  TicketConditions;
     receivedAt:  string;
 }
 

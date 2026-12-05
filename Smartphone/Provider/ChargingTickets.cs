@@ -33,10 +33,12 @@ namespace cloud.charging.open.Smartphone.Provider
 {
 
     /// <summary>
-    /// A charging ticket as the e-mobility provider issues it (its EMSP's
-    /// README, "Account keys and charging tickets"): a COSE_Sign whose payload
-    /// says that whoever holds the ticket's key may charge, between two
-    /// moments, on the provider's word - without saying who that is.
+    /// A charging ticket as the e-mobility provider issues it (the paper
+    /// "Charging Tickets: Charging on an EMSP's Word, Without Saying Who",
+    /// version 0.1, of OpenChargingTechnology/Whitepapers): a COSE_Sign whose
+    /// payload says that whoever holds the ticket's key may charge, between
+    /// two moments, within limits, under conditions, on the provider's word -
+    /// without saying who that is.
     /// </summary>
     /// <remarks>
     /// <para>
@@ -53,7 +55,9 @@ namespace cloud.charging.open.Smartphone.Provider
     /// One ticket per start: a ticket used twice links two sessions at the
     /// charge point operator. Good for an hour, and without limits or with
     /// those of a few values the driver chose among (TicketLimits): a ticket
-    /// unlike every other one is a fingerprint of its own.
+    /// unlike every other one is a fingerprint of its own. Of version 2,
+    /// with the conditions the provider requires of the account where it
+    /// requires any (TicketConditions), and none of the phone's own.
     /// </para>
     /// </remarks>
     public static class ChargingTickets
@@ -64,8 +68,12 @@ namespace cloud.charging.open.Smartphone.Provider
         /// <summary>What the payload says it is.</summary>
         public const String   Type          = "ChargingTicket";
 
-        /// <summary>The version of the payload.</summary>
-        public const Int32    Version       = 1;
+        /// <summary>
+        /// The version of the payload: 2, with "conditions" where there are
+        /// any. A provider takes version 1 only for a while, if at all, and a
+        /// ticket that has to say conditions not at all.
+        /// </summary>
+        public const Int32    Version       = 2;
 
         /// <summary>The content type of the payload, in the body's protected header.</summary>
         public const String   ContentType   = "application/charging-ticket+cbor";
@@ -116,12 +124,15 @@ namespace cloud.charging.open.Smartphone.Provider
         #endregion
 
 
-        #region Payload(Id, EMSP, TicketKey, NotBefore, NotAfter, Limits = null)
+        #region Payload(Id, EMSP, TicketKey, NotBefore, NotAfter, Limits = null, Conditions = null)
 
         /// <summary>
         /// The payload of a ticket, as deterministic CBOR:
         /// { "typ", "v", "id", "emsp", "key", "nbf", "exp" } - and "limits",
-        /// { "kWh", "minutes" }, where the driver chose any.
+        /// { "kW", "kWh", "minutes" }, where there are any, and "conditions",
+        /// { "current", "countries", "cpos", "evses" }, where there are any.
+        /// A number as the browser writes it: a whole one as an integer, any
+        /// other as the shortest float that keeps it.
         /// </summary>
         /// <param name="Id">16 random bytes.</param>
         /// <param name="EMSP">The provider it is good with, as it names itself: "DE*GDF".</param>
@@ -129,15 +140,31 @@ namespace cloud.charging.open.Smartphone.Provider
         /// <param name="NotBefore">From when it is good.</param>
         /// <param name="NotAfter">Until when it is good.</param>
         /// <param name="Limits">The limits the driver chose for this start, of the few everybody chooses among.</param>
-        public static Byte[] Payload(Byte[]          Id,
-                                     String          EMSP,
-                                     ECDsa           TicketKey,
-                                     DateTimeOffset  NotBefore,
-                                     DateTimeOffset  NotAfter,
-                                     TicketLimits?   Limits  = null)
+        /// <param name="Conditions">Where the ticket may be used: what the provider requires of the account.</param>
+        public static Byte[] Payload(Byte[]             Id,
+                                     String             EMSP,
+                                     ECDsa              TicketKey,
+                                     DateTimeOffset     NotBefore,
+                                     DateTimeOffset     NotAfter,
+                                     TicketLimits?      Limits      = null,
+                                     TicketConditions?  Conditions  = null)
+
+            => Payload(Id, EMSP, TicketKey.ExportParameters(false), NotBefore, NotAfter, Limits, Conditions);
+
+        /// <summary>
+        /// The payload of a ticket of the given public key.
+        /// </summary>
+        public static Byte[] Payload(Byte[]             Id,
+                                     String             EMSP,
+                                     ECParameters       TicketKey,
+                                     DateTimeOffset     NotBefore,
+                                     DateTimeOffset     NotAfter,
+                                     TicketLimits?      Limits      = null,
+                                     TicketConditions?  Conditions  = null)
         {
 
-            var key = TicketKey.ExportParameters(false);
+            var key     = TicketKey;
+            var limits  = Limits?.ToCBOR();
 
             return CBORValue.FromMap([
                        new (CBORValue.FromText("typ"),   CBORValue.FromText(Type)),
@@ -152,8 +179,11 @@ namespace cloud.charging.open.Smartphone.Provider
                                                          ])),
                        new (CBORValue.FromText("nbf"),   CBORValue.FromInt64(NotBefore.ToUnixTimeSeconds())),
                        new (CBORValue.FromText("exp"),   CBORValue.FromInt64(NotAfter. ToUnixTimeSeconds())),
-                       .. (Limits is not null
-                               ? new KeyValuePair<CBORValue, CBORValue>[] { new (CBORValue.FromText("limits"), Limits.ToCBOR()) }
+                       .. (limits is CBORValue given && given.AsMap().Count > 0
+                               ? new KeyValuePair<CBORValue, CBORValue>[] { new (CBORValue.FromText("limits"), given) }
+                               : []),
+                       .. (Conditions is not null && !Conditions.IsEmpty
+                               ? new KeyValuePair<CBORValue, CBORValue>[] { new (CBORValue.FromText("conditions"), Conditions.ToCBOR()) }
                                : [])
                    ]).ToByteArray(CBORWriterOptions.Canonical);
 

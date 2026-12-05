@@ -1,4 +1,4 @@
-import { api, type AccountTicketLimits, type ProviderAccount, type ProviderSettings, type ProviderStanding } from '../api/client';
+import { api, type AccountTicketLimits, type ProviderAccount, type ProviderSettings, type ProviderStanding, type TicketConditions } from '../api/client';
 import { auth } from '../auth';
 import { dayAndTime } from '../charging/words';
 import { must } from '@node/html';
@@ -30,6 +30,20 @@ export function limitsInWords(Limits: AccountTicketLimits): string[] {
     if (Limits.maxMinutes      !== undefined) words.push(`${Limits.maxMinutes} minutes at the most`);
     if (Limits.maxValidityDays !== undefined) words.push(`good for ${Limits.maxValidityDays} day(s) at the most`);
     if (Limits.maxOpenTickets  !== undefined) words.push(`${Limits.maxOpenTickets} open at once at the most`);
+
+    return words;
+
+}
+
+/** Where a ticket of the account may be used, in words: "AC alone", "in DE, AT", ... */
+export function conditionsInWords(Conditions: TicketConditions): string[] {
+
+    const words: string[] = [];
+
+    if (Conditions.current   !== undefined) words.push(`${Conditions.current} alone`);
+    if (Conditions.countries !== undefined) words.push(`in ${Conditions.countries.join(', ')}`);
+    if (Conditions.cpos      !== undefined) words.push(`with ${Conditions.cpos.join(', ')}`);
+    if (Conditions.evses     !== undefined) words.push(`at ${Conditions.evses.join(', ')}`);
 
     return words;
 
@@ -97,7 +111,9 @@ export const providerPage: Page = {
 
         function accountView(account: ProviderAccount, standing: ProviderStanding | null, validity: number): TemplateResult {
 
-            const limits = standing !== null ? limitsInWords(standing.limits) : [];
+            const limits      = standing !== null ? limitsInWords(standing.limits) : [];
+            const conditions  = standing !== null ? conditionsInWords(standing.conditions ?? {}) : [];
+            const unknown     = standing?.conditions?.unknown ?? [];
 
             return html`
 
@@ -109,6 +125,13 @@ export const providerPage: Page = {
                         <div class="notice provider-standing" id="provider-standing" role="status">${standing.message}</div>
                     ` : nothing}
 
+                    ${unknown.length > 0 ? html`
+                        <div class="notice provider-standing" id="provider-unknown-conditions" role="status">
+                            The provider requires its tickets to say ${unknown.join(', ')}, which this phone does not know:
+                            it asks for no ticket until it does.
+                        </div>
+                    ` : nothing}
+
                     <div class="kv-list">
                         ${kv('Provider',      account.url)}
                         ${kv('Account',       account.username)}
@@ -117,6 +140,7 @@ export const providerPage: Page = {
                         ${kv('Since',         dayAndTime(account.since))}
                         ${standing !== null ? kv('State', standingWord(standing.state)) : nothing}
                         ${limits.length > 0 ? kv('Tickets', limits.join(', ')) : nothing}
+                        ${conditions.length > 0 ? kv('Charging', conditions.join(', ')) : nothing}
                     </div>
 
                     ${mayChange ? html`
@@ -163,7 +187,8 @@ export const providerPage: Page = {
 
                     <p class="small muted">
                         Every "Charge now!" asks for a ticket of its own: a key made for that start alone, good for
-                        ${validity} minutes, signed by the provider's ticket issuer. A charge point operator sees that key
+                        ${validity} minutes, signed by the provider's ticket issuer - saying where it may be used where
+                        the provider requires it to, and no narrower, so that it tells the driver apart from nobody. A charge point operator sees that key
                         and the provider, never this account - and no two sessions with the same key. The start and
                         the stop are requests signed by that key, which the provider countersigns.
                     </p>
