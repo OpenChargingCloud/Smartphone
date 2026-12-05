@@ -86,6 +86,10 @@ namespace cloud.charging.open.Smartphone.Tests
         private readonly ConcurrentDictionary<String, StartOrStop>                                                  started      = new();
         private readonly ConcurrentDictionary<String, Reported>                                                     reported     = new();
         private          Int32                                                                                      ticketReads;
+        private readonly ConcurrentDictionary<String, (String State, String? Reason)>                               accountStates  = new();
+        private readonly ConcurrentDictionary<String, JObject>                                                      accountLimits  = new();
+        private readonly ConcurrentDictionary<String, DateTimeOffset>                                               ticketExpiry   = new();
+        private readonly ConcurrentDictionary<String, (DateTimeOffset At, String By)>                               revokedTickets = new();
 
         #endregion
 
@@ -108,6 +112,12 @@ namespace cloud.charging.open.Smartphone.Tests
         /// what became of a start; or not at all.
         /// </summary>
         public String? Misbehave  { get; set; }
+
+        /// <summary>
+        /// Whether an account that signs up waits to be let in by the operator,
+        /// as with the EMSP's contracts.approveDrivers.
+        /// </summary>
+        public Boolean ApproveDrivers  { get; set; }
 
         /// <summary>
         /// The starts it countersigned, the first first.
@@ -190,12 +200,77 @@ namespace cloud.charging.open.Smartphone.Tests
             api.AddHandler(HTTPPath.Parse("/api/v1/tickets/{id}"),              request => emsp.GetTicketAsync(request),                 HTTPMethod.GET);
             api.AddHandler(HTTPPath.Parse("/api/v1/tickets/{id}/start"),        request => Task.FromResult(emsp.PostStart(request)),     HTTPMethod.POST);
             api.AddHandler(HTTPPath.Parse("/api/v1/tickets/{id}/stop"),         request => Task.FromResult(emsp.PostStop(request)),      HTTPMethod.POST);
+            api.AddHandler(HTTPPath.Parse("/api/v1/tickets/{id}/revoke"),       request => Task.FromResult(emsp.PostRevoke(request)),    HTTPMethod.POST);
 
             await server.Start();
 
             return emsp;
 
         }
+
+        #endregion
+
+        #region AccountState(Username, State, Reason) / AccountLimits(Username, Limits) / Revoke(TicketId, By)
+
+        /// <summary>
+        /// The account of the given driver "pending", "active" or "suspended",
+        /// as the operator of the EMSP decides - suspended, its open tickets are
+        /// taken back, as the EMSP has it.
+        /// </summary>
+        public void AccountState(String Username, String State, String? Reason = null)
+        {
+
+            accountStates[Username] = (State, Reason);
+
+            if (State == "suspended")
+                foreach (var id in ticketIds.Where(ticket => ticket.Value == Username).Select(ticket => ticket.Key).ToArray())
+                    if (!revokedTickets.ContainsKey(id) && ticketExpiry.TryGetValue(id, out var expiry) && expiry > DateTimeOffset.UtcNow)
+                        Revoke(id, "operator");
+
+        }
+
+        /// <summary>
+        /// The most a ticket of the given driver may promise: maxKW, maxKWh,
+        /// maxMinutes, maxValidityDays, maxOpenTickets - each where it is set.
+        /// </summary>
+        public void AccountLimits(String Username, JObject Limits)
+
+            => accountLimits[Username] = Limits;
+
+        /// <summary>
+        /// A ticket taken back: no start with it any more, and the starts made
+        /// with it ended - their tokens blocked.
+        /// </summary>
+        public void Revoke(String TicketId, String By)
+        {
+
+            var now = DateTimeOffset.UtcNow;
+
+            revokedTickets[TicketId.ToLowerInvariant()] = (now, By);
+
+            foreach (var start in reported.Values.Where(start => start.TicketId == TicketId.ToLowerInvariant() && start.State is "sent" or "started"))
+            {
+                start.State    = "ended";
+                start.EndedAt  = now;
+            }
+
+        }
+
+        /// <summary>
+        /// Every ticket taken back, by its id.
+        /// </summary>
+        public IReadOnlyDictionary<String, (DateTimeOffset At, String By)> RevokedTickets
+            => revokedTickets;
+
+        private String? WhyNotActive(String User)
+
+            => accountStates.TryGetValue(User, out var account)
+                   ? account.State switch {
+                         "pending"    => "Your account waits for the operator of this EMSP to let it in.",
+                         "suspended"  => $"Your account is suspended{(account.Reason is not null ? $": {account.Reason}" : ".")} Ask the operator of this EMSP.",
+                         _            => null
+                     }
+                   : null;
 
         #endregion
 
@@ -387,6 +462,10 @@ namespace cloud.charging.open.Smartphone.Tests
             if (!passwords.TryAdd(username, password))
                 return JSON(Request, HTTPStatusCode.Conflict, new JObject(new JProperty("error", $"The username '{username}' is taken.")));
 
+            // contracts.approveDrivers: a new account waits to be let in.
+            if (ApproveDrivers)
+                accountStates[username] = ("pending", null);
+
             return SignedIn(Request, HTTPStatusCode.Created, username);
 
         }
@@ -438,15 +517,40 @@ namespace cloud.charging.open.Smartphone.Tests
         private HTTPResponse GetTickets(HTTPRequest Request)
         {
 
-            if (WhoIs(Request) is null)
+            if (WhoIs(Request) is not String user)
                 return Unauthorized(Request);
 
-            return JSON(Request, HTTPStatusCode.OK, new JObject(
-                       new JProperty("party",            Party),
-                       new JProperty("maxValidityDays",  30),
-                       new JProperty("issuer",           new JObject(new JProperty("pem", issuer.ExportCertificatePem()))),
-                       new JProperty("tickets",          new JArray())
-                   ));
+            var now   = DateTimeOffset.UtcNow;
+            var json  = new JObject(
+                            new JProperty("party",            Party),
+                            new JProperty("maxValidityDays",  30),
+                            new JProperty("issuer",           new JObject(new JProperty("pem", issuer.ExportCertificatePem()))),
+                            new JProperty("tickets",          new JArray(
+                                ticketIds.Where (ticket => ticket.Value == user).
+                                          Select(ticket => {
+                                              var revoked = revokedTickets.TryGetValue(ticket.Key, out var by) ? by : ((DateTimeOffset At, String By)?) null;
+                                              return new JObject(
+                                                         new JProperty("id",         ticket.Key),
+                                                         new JProperty("revokedAt",  revoked?.At.ToString("o")),
+                                                         new JProperty("revokedBy",  revoked?.By),
+                                                         new JProperty("status",     revoked is not null                                                       ? "revoked"
+                                                                                   : ticketExpiry.TryGetValue(ticket.Key, out var expiry) && expiry <= now  ? "expired"
+                                                                                                                                                             : "valid")
+                                                     );
+                                          })
+                            ))
+                        );
+
+            // As an EMSP from before accounts had a state.
+            if (Misbehave != "noAccount")
+                json.Add(new JProperty("account", new JObject(
+                             new JProperty("state",    accountStates.TryGetValue(user, out var account) ? account.State : "active"),
+                             new JProperty("reason",   account.Reason),
+                             new JProperty("message",  WhyNotActive(user)),
+                             new JProperty("limits",   accountLimits.TryGetValue(user, out var limits) ? limits : new JObject())
+                         )));
+
+            return JSON(Request, HTTPStatusCode.OK, json);
 
         }
 
@@ -459,6 +563,9 @@ namespace cloud.charging.open.Smartphone.Tests
 
             if (WhoIs(Request) is not String user)
                 return Unauthorized(Request);
+
+            if (WhyNotActive(user) is String notActive)
+                return JSON(Request, HTTPStatusCode.Conflict, new JObject(new JProperty("error", notActive)));
 
             var json = JObject.Parse(Request.HTTPBodyAsUTF8String ?? "{}");
 
@@ -522,6 +629,9 @@ namespace cloud.charging.open.Smartphone.Tests
             if (WhoIs(Request) is not String user)
                 return Unauthorized(Request);
 
+            if (WhyNotActive(user) is String notActive)
+                return Refused(Request, notActive);
+
             var bytes = Convert.FromBase64String(JObject.Parse(Request.HTTPBodyAsUTF8String ?? "{}").Value<String>("request") ?? "");
 
             if (!COSESign.TryParse(bytes, out var request, out var error))
@@ -551,6 +661,35 @@ namespace cloud.charging.open.Smartphone.Tests
 
                 if (exp <= nbf || exp <= DateTimeOffset.UtcNow.ToUnixTimeSeconds() || exp - nbf > 30 * 86400)
                     return Refused(Request, "The ticket is not good for a time this EMSP signs.");
+
+                #region Within the limits of the account
+
+                if (accountLimits.TryGetValue(user, out var most))
+                {
+
+                    var limits   = payload.TryGetValue(CBORValue.FromText("limits"), out var map) ? map : (CBORValue?) null;
+
+                    Decimal? Limit(String Name)
+                        => limits is CBORValue given && given.TryGetValue(CBORValue.FromText(Name), out var value)
+                               ? value.Kind is CBORValueKind.UnsignedInteger or CBORValueKind.NegativeInteger ? value.AsInt64() : (Decimal) value.AsDouble()
+                               : null;
+
+                    var problems = new List<String>();
+
+                    if (most.Value<Decimal?>("maxKW")      is Decimal kW      && (Limit("kW")      is not Decimal ticketKW      || ticketKW      > kW))       problems.Add($"{kW} kW at the most");
+                    if (most.Value<Decimal?>("maxKWh")     is Decimal kWh     && (Limit("kWh")     is not Decimal ticketKWh     || ticketKWh     > kWh))      problems.Add($"{kWh} kWh at the most");
+                    if (most.Value<Decimal?>("maxMinutes") is Decimal minutes && (Limit("minutes") is not Decimal ticketMinutes || ticketMinutes > minutes))  problems.Add($"{minutes} minutes at the most");
+
+                    if (problems.Count > 0)
+                        return Refused(Request, $"A ticket of yours promises {String.Join(", ", problems)}.");
+
+                    if (most.Value<Int32?>("maxOpenTickets") is Int32 open &&
+                        ticketIds.Count(ticket => ticket.Value == user && !revokedTickets.ContainsKey(ticket.Key) && ticketExpiry.TryGetValue(ticket.Key, out var expiry) && expiry > DateTimeOffset.UtcNow) >= open)
+                        return Refused(Request, $"You hold {open} ticket(s) that are not over, and that is as many as you may: take one back, or wait until one is over.");
+
+                }
+
+                #endregion
 
                 var key = Of(payload, CBORValue.FromText("key"));
 
@@ -594,7 +733,8 @@ namespace cloud.charging.open.Smartphone.Tests
                                      ToByteArray();
 
                 tickets.Enqueue((user, bytes, issued));
-                ticketIds[Convert.ToHexStringLower(Of(payload, CBORValue.FromText("id")).AsBytes())] = user;
+                ticketIds   [Convert.ToHexStringLower(Of(payload, CBORValue.FromText("id")).AsBytes())] = user;
+                ticketExpiry[Convert.ToHexStringLower(Of(payload, CBORValue.FromText("id")).AsBytes())] = DateTimeOffset.FromUnixTimeSeconds(exp);
 
                 return JSON(Request, HTTPStatusCode.Created, new JObject(
                            new JProperty("message",  "Signed."),
@@ -644,6 +784,12 @@ namespace cloud.charging.open.Smartphone.Tests
 
                 var ticket   = Convert.FromBase64String(json.Value<String>("ticket")  ?? "");
                 var request  = Convert.FromBase64String(json.Value<String>("request") ?? "");
+
+                if (WhyNotActive(user) is String notActive)
+                    return JSON(Request, HTTPStatusCode.Conflict, new JObject(new JProperty("error", notActive)));
+
+                if (revokedTickets.ContainsKey((Request.ParsedURLParameters.ElementAtOrDefault(0) ?? "").ToLowerInvariant()))
+                    return JSON(Request, HTTPStatusCode.Conflict, new JObject(new JProperty("error", $"The ticket '{Request.ParsedURLParameters.ElementAtOrDefault(0)}' was taken back: no start is made with it.")));
 
                 if (!TryTicketOf(user, Request.ParsedURLParameters.ElementAtOrDefault(0) ?? "", ticket, out var ticketKey, out var refusal))
                     return Refused(Request, refusal);
@@ -791,6 +937,33 @@ namespace cloud.charging.open.Smartphone.Tests
                                                                OrderByDescending(start => start.StartedAt).
                                                                Select           (start => start.ToJSON(Misbehave))))
                    ));
+
+        }
+
+        #endregion
+
+        #region (private) PostRevoke(Request)
+
+        /// <summary>
+        /// A ticket taken back by its owner.
+        /// </summary>
+        private HTTPResponse PostRevoke(HTTPRequest Request)
+        {
+
+            if (WhoIs(Request) is not String user)
+                return Unauthorized(Request);
+
+            var id = (Request.ParsedURLParameters.ElementAtOrDefault(0) ?? "").ToLowerInvariant();
+
+            if (!ticketIds.TryGetValue(id, out var owner) || owner != user)
+                return JSON(Request, HTTPStatusCode.NotFound, new JObject(new JProperty("error", $"This EMSP issued you no ticket '{id}'.")));
+
+            if (revokedTickets.ContainsKey(id))
+                return Refused(Request, $"The ticket {id} was taken back already.");
+
+            Revoke(id, user);
+
+            return JSON(Request, HTTPStatusCode.OK, new JObject(new JProperty("message", "The ticket was taken back: no start is made with it any more.")));
 
         }
 

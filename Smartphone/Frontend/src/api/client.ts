@@ -339,6 +339,10 @@ export interface ProviderReport {
     sessionStatus?:  string;
     /** Whether the provider passed on a live link of the session, as its operator gave it. */
     liveLink?:       boolean;
+    /** When the provider took the ticket of the start back, where it did. */
+    revokedAt?:      string;
+    /** Who took it back: the account itself, or the provider's operator. */
+    revokedBy?:      string | null;
 }
 
 /** The charging ticket a session was started with: which, good when, and whose keys - nothing secret. */
@@ -402,8 +406,29 @@ export interface ProviderAccount {
     /** The provider's name for itself in a ticket: "DE*GDF". */
     party:         string;
     since:         string;
-    accountKey:    { id: string; subject: string; issuer: string; notBefore: string; notAfter: string };
+    /** Null while the account waits to be let in: the provider certifies no key until then. */
+    accountKey:    { id: string; subject: string; issuer: string; notBefore: string; notAfter: string } | null;
     ticketIssuer:  { subject: string; fingerprint: string; notAfter: string };
+}
+
+/** The most a charging ticket of the account may promise, as its provider says: each where it is set. */
+export interface AccountTicketLimits {
+    maxKW?:            number;
+    maxKWh?:           number;
+    maxMinutes?:       number;
+    maxValidityDays?:  number;
+    maxOpenTickets?:   number;
+}
+
+/** Where the account stands at its provider, as it said the last time it was asked. */
+export interface ProviderStanding {
+    /** active, pending or suspended. */
+    state:       string;
+    reason:      string | null;
+    /** Why the account may ask for nothing now, for the driver - null where it may. */
+    message:     string | null;
+    limits:      AccountTicketLimits;
+    receivedAt:  string;
 }
 
 /** The account at the e-mobility provider, or none. */
@@ -411,6 +436,8 @@ export interface ProviderSettings {
     message?:        string;
     set:             boolean;
     account:         ProviderAccount | null;
+    /** Where it stands there - null where the provider was not asked yet. */
+    standing:        ProviderStanding | null;
     /** How long a ticket of this phone is good for, in minutes. */
     ticketValidity:  number;
     directory:       string;

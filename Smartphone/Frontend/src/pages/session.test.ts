@@ -536,6 +536,18 @@ describe('a charging session', () => {
 
     });
 
+    it('says the provider took the charging ticket of a session back, when and by whom', async () => {
+
+        current = reportedSession({ provider: { ...reportedSession().provider!, state: 'ended',
+                                                revokedAt: '2026-10-10T08:20:00Z', revokedBy: 'operator' } });
+
+        const root = await open(sessionPage, `/charging/sessions/${current.id}`, [ 'charging:read' ],
+                                smartphone, root => root.querySelector('.session-reported') !== null);
+
+        assert.match(root.querySelector('.session-reported')!.textContent!, /took its charging ticket back at [^]*\(operator\), and blocked its token\./);
+
+    });
+
     it('says why a start failed, and offers no Stop', async () => {
 
         current = reportedSession({ status: 'failed', energyKWh: 0, durationSeconds: 0, endedAt: '2026-10-10T08:00:09Z',

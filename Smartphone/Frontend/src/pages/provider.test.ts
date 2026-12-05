@@ -17,7 +17,7 @@ const { providerPage } = await import('./provider.ts');
 after(() => leave());
 
 
-const none: ProviderSettings = { set: false, account: null, ticketValidity: 60, directory: '/somewhere/provider' };
+const none: ProviderSettings = { set: false, account: null, standing: null, ticketValidity: 60, directory: '/somewhere/provider' };
 
 const phone1: ProviderSettings = {
     set:      true,
@@ -32,8 +32,16 @@ const phone1: ProviderSettings = {
                          notBefore: '2026-10-28T11:59:00Z', notAfter: '2028-10-28T11:59:00Z' },
         ticketIssuer:  { subject: 'CN=Ticket issuer', fingerprint: '0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0', notAfter: '2031-10-28T00:00:00Z' }
     },
+    standing:        { state: 'active', reason: null, message: null, limits: { maxKWh: 25, maxOpenTickets: 2 }, receivedAt: '2026-10-28T12:00:00Z' },
     ticketValidity:  60,
     directory:       '/somewhere/provider'
+};
+
+/** An account the provider has not let in yet: no account key, and why. */
+const waiting: ProviderSettings = {
+    ...phone1,
+    account:   { ...phone1.account!, accountKey: null },
+    standing:  { state: 'pending', reason: null, message: 'Your account waits for the operator of this EMSP to let it in.', limits: {}, receivedAt: '2026-10-28T12:00:00Z' }
 };
 
 let current = none;
@@ -91,6 +99,8 @@ describe('the e-mobility provider', () => {
         assert.match(text, /a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90/);
         assert.match(text, /CN=Ticket issuer/);
         assert.match(text, /good for\s+60 minutes/);
+        assert.match(text, /25 kWh at the most, 2 open at once at the most/);
+        assert.equal(root.querySelector('#provider-standing'), null, 'an account that is let in has nothing to be told');
         assert.match(root.querySelector('#provider-note')!.textContent!, /has the account 'phone1'/);
 
         root.querySelector<HTMLButtonElement>('#provider-forget')!.click();
@@ -116,6 +126,19 @@ describe('the e-mobility provider', () => {
         await until(() => root.querySelector('#provider-signup-error')!.textContent !== '', 'the refusal was not said');
 
         assert.match(root.querySelector('#provider-signup-error')!.textContent!, /no http or https URL/);
+
+    });
+
+    it('says why an account that waits cannot charge yet, and that it has no key', async () => {
+
+        current = waiting;
+
+        const root = await open(providerPage, '/configuration/provider', [ 'provider:read' ],
+                                smartphone, root => root.querySelector('.provider-account') !== null);
+
+        assert.match(root.querySelector('#provider-standing')!.textContent!, /waits for the operator of this EMSP/);
+        assert.match(root.textContent!, /waits to be let in by the provider's operator/);
+        assert.match(root.querySelector('#provider-no-key')!.textContent!, /None yet/);
 
     });
 

@@ -40,12 +40,15 @@ namespace cloud.charging.open.Smartphone.Provider
     /// limits is a fingerprint of its own, and tells the charge point
     /// operator two sessions of one driver apart from everybody else's. No
     /// limit of the power: no driver chooses one, and the provider takes a
-    /// ticket without.
+    /// ticket without - unless the provider limits the power of the account,
+    /// and then its limit is the ticket's, the same for every driver of it.
     /// </remarks>
     /// <param name="KWh">At most so much energy, in kWh.</param>
     /// <param name="Minutes">At most so long, in minutes.</param>
+    /// <param name="KW">At most so much power, in kW: only where the provider limits the account so.</param>
     public sealed record TicketLimits(Decimal?  KWh      = null,
-                                      UInt32?   Minutes  = null)
+                                      UInt32?   Minutes  = null,
+                                      Decimal?  KW       = null)
     {
 
         #region Data
@@ -87,6 +90,7 @@ namespace cloud.charging.open.Smartphone.Provider
 
             if (KWh     is Decimal kWh)      json.Add(new JProperty("kWh",      kWh));
             if (Minutes is UInt32  minutes)  json.Add(new JProperty("minutes",  minutes));
+            if (KW      is Decimal kW)       json.Add(new JProperty("kW",       kW));
 
             return json;
 
@@ -175,10 +179,11 @@ namespace cloud.charging.open.Smartphone.Provider
             var minutes  = json["minutes"] is JToken { Type: JTokenType.Integer } time && time.Value<Int64>() is > 0 and <= UInt32.MaxValue
                                ? (UInt32) time.Value<Int64>()
                                : (UInt32?) null;
+            var kW       = json["kW"]      is JToken { Type: JTokenType.Integer or JTokenType.Float } power  ? power.AsDecimal()  : (Decimal?) null;
 
-            return kWh is null && minutes is null
+            return kWh is null && minutes is null && kW is null
                        ? null
-                       : new TicketLimits(kWh, minutes);
+                       : new TicketLimits(kWh, minutes, kW);
 
         }
 
@@ -187,18 +192,24 @@ namespace cloud.charging.open.Smartphone.Provider
         #region ToCBOR()
 
         /// <summary>
-        /// The limits as a ticket says them: { "kWh", "minutes" }, each where
-        /// it is set, a whole number as an integer.
+        /// The limits as a ticket says them: { "kW", "kWh", "minutes" }, each
+        /// where it is set, a whole number as an integer.
         /// </summary>
         public CBORValue ToCBOR()
         {
 
+            static CBORValue Number(Decimal Value)
+                => Value == Decimal.Truncate(Value)
+                       ? CBORValue.FromInt64((Int64) Value)
+                       : CBORValue.FromDouble((Double) Value);
+
             var limits = new List<KeyValuePair<CBORValue, CBORValue>>();
 
+            if (KW is Decimal kW)
+                limits.Add(new (CBORValue.FromText("kW"),      Number(kW)));
+
             if (KWh is Decimal kWh)
-                limits.Add(new (CBORValue.FromText("kWh"),     kWh == Decimal.Truncate(kWh)
-                                                                   ? CBORValue.FromInt64((Int64) kWh)
-                                                                   : CBORValue.FromDouble((Double) kWh)));
+                limits.Add(new (CBORValue.FromText("kWh"),     Number(kWh)));
 
             if (Minutes is UInt32 minutes)
                 limits.Add(new (CBORValue.FromText("minutes"), CBORValue.FromInt64(minutes)));
@@ -212,11 +223,12 @@ namespace cloud.charging.open.Smartphone.Provider
         #region InWords
 
         /// <summary>
-        /// The limits in words: "20 kWh, 1 h".
+        /// The limits in words: "20 kWh, 1 h", "11 kW" where the power is limited.
         /// </summary>
         public String InWords
 
             => String.Join(", ", new[] {
+                                     KW      is Decimal kW       ? $"{kW.ToString("0.###", CultureInfo.InvariantCulture)} kW"    : null,
                                      KWh     is Decimal kWh      ? $"{kWh.ToString("0.###", CultureInfo.InvariantCulture)} kWh"  : null,
                                      Minutes is UInt32  minutes  ? Charging.TransactionLimit.Duration(minutes * 60m)            : null
                                  }.OfType<String>());

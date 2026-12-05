@@ -126,6 +126,17 @@ phone - it is whose money is charged:
    **Forget this account** takes the account key back at the EMP and deletes
    the file - not while a session started through the EMP charges.
 
+**Where the account stands.** An EMP may let a new account in only once its
+operator did (the EMP's `contracts.approveDrivers`), and may suspend one. It
+says so in the `account` of `GET /api/v1/tickets` - `state` `active`,
+`pending` or `suspended`, a `message` for the driver, and the `limits` of its
+tickets. An account that waits is kept all the same, without an account key:
+the EMP certifies none until it is let in, and the phone asks for one at the
+first start after. One that is not let in gets no ticket, and the driver is
+told why in the EMP's words - on the provider page as well, which asks the EMP
+whenever it is opened. An EMP that says nothing of the account is one from
+before accounts had a state: the account is let in, its tickets unlimited.
+
 
 ## Path A - Choosing a charging station on the map
 
@@ -191,10 +202,28 @@ A ticket used twice would link two sessions at the CPO, and unusual limits or
 validity would be a fingerprint of their own: so every start has a new one,
 with the same validity and limits as everybody else's.
 
+**The EMP's limits.** The EMP may limit what a ticket of the account promises
+- `maxKW`, `maxKWh`, `maxMinutes`, `maxValidityDays`, `maxOpenTickets` - and
+refuses a ticket that promises more, or leaves a limited value out. So the app
+asks first (`GET /api/v1/tickets`) and holds the driver's choice to them: a
+limit of energy or time chosen higher, or not chosen, becomes the highest of
+the choices above that is within the EMP's - its limit itself, where none is -,
+and a limit of the power (`kW`) is the EMP's, the same for every driver of it.
+A ticket with which nothing was started is taken back at once
+(`POST /api/v1/tickets/{id}/revoke`): it would count among the open tickets
+until it runs out.
+
+**Taken back.** The EMP's operator may take a ticket back, or suspend the
+account, which takes back its open tickets: no start is made with it any more,
+and the tokens of its starts are blocked. The start then ends at the EMP;
+the app reads in the EMP's list of tickets that it was taken back, when and
+by whom, and says so with the session.
+
 The limits are those few values and no others - the app refuses any other,
 and asks for no ticket then -, the same for everybody: one of the driver's own
-would tell its sessions apart. No limit of the power (`kW`): no driver chooses
-one. A phone without an account at an EMP takes no limit at all.
+would tell its sessions apart. No limit of the power (`kW`) the driver
+chooses - only the EMP's, above. A phone without an account at an EMP takes
+no limit at all.
 
 Once it charges, the app **compares** each limit with what was charged: with
 what the EMP reports, or what the phone counts, until the CDR came - shown as

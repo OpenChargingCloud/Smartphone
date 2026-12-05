@@ -67,6 +67,8 @@ namespace cloud.charging.open.Smartphone.Provider
     /// <param name="CDR">The OCPI charge detail record the operator pushed for the start, or null until it did.</param>
     /// <param name="PriceAgreement">The price agreement the operator signed for the start, or null until it gave one.</param>
     /// <param name="LiveLink">The live link of the session the operator gave for the start - its https URL, or its document -, or null until it gave one.</param>
+    /// <param name="RevokedAt">When the provider took the ticket of the start back - by its owner or its operator -, or null where it did not.</param>
+    /// <param name="RevokedBy">Who took it back, as the provider names them.</param>
     public sealed record ProviderReport(DateTimeOffset   ReceivedAt,
                                         String           State,
                                         DateTimeOffset?  EndedAt,
@@ -75,7 +77,9 @@ namespace cloud.charging.open.Smartphone.Provider
                                         JObject?         Session,
                                         JObject?         CDR,
                                         JObject?         PriceAgreement  = null,
-                                        JToken?          LiveLink        = null)
+                                        JToken?          LiveLink        = null,
+                                        DateTimeOffset?  RevokedAt       = null,
+                                        String?          RevokedBy       = null)
     {
 
         #region Properties
@@ -126,7 +130,8 @@ namespace cloud.charging.open.Smartphone.Provider
                (ResultType    is String result  ? $", the operator answered it {result}"            : "") +
                (SessionStatus is String status  ? $", its session is {status}"                      : ", no session was reported") +
                (EnergyKWh     is Decimal energy ? $" with {energy.ToString("0.###", CultureInfo.InvariantCulture)} kWh" : "") +
-               (CDR           is not null       ? ", its charge detail record came"                 : "");
+               (CDR           is not null       ? ", its charge detail record came"                 : "") +
+               (RevokedAt     is not null       ? $", its ticket was taken back{(RevokedBy is not null ? $" by '{RevokedBy}'" : "")}" : "");
 
         #endregion
 
@@ -250,6 +255,12 @@ namespace cloud.charging.open.Smartphone.Provider
             if (SessionStatus is String status)
                 json.Add(new JProperty("sessionStatus",  status));
 
+            if (RevokedAt is DateTimeOffset revokedAt)
+            {
+                json.Add(new JProperty("revokedAt",      revokedAt.ToString("o")));
+                json.Add(new JProperty("revokedBy",      RevokedBy));
+            }
+
             return json;
 
         }
@@ -279,6 +290,12 @@ namespace cloud.charging.open.Smartphone.Provider
             if (PriceAgreement is not null) json.Add(new JProperty("priceAgreement",  PriceAgreement));
             if (LiveLink       is not null) json.Add(new JProperty("liveLink",        LiveLink));
 
+            if (RevokedAt is DateTimeOffset revokedAt)
+            {
+                json.Add(new JProperty("revokedAt",  revokedAt.ToString("o")));
+                json.Add(new JProperty("revokedBy",  RevokedBy));
+            }
+
             return json;
 
         }
@@ -302,7 +319,9 @@ namespace cloud.charging.open.Smartphone.Provider
                                       json["session"]         as JObject,
                                       json["cdr"]             as JObject,
                                       json["priceAgreement"]  as JObject,
-                                      LiveLinkOf(json["liveLink"]));
+                                      LiveLinkOf(json["liveLink"]),
+                                      Time(json["revokedAt"]),
+                                      json.Value<String>("revokedBy"));
 
         }
 

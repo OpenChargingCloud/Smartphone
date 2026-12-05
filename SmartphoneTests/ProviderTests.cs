@@ -957,6 +957,257 @@ namespace cloud.charging.open.Smartphone.Tests
 
         #endregion
 
+
+        #region AnAccountThatWaitsIsKeptAndGetsItsKeyOnceLetIn()
+
+        /// <summary>
+        /// A provider that lets a new account in only once its operator did:
+        /// the phone keeps the account without an account key, which the
+        /// provider certifies none of until then, says why it cannot charge
+        /// yet, and starts nothing - and once the account is let in, the next
+        /// start certifies the key and charges.
+        /// </summary>
+        [Test]
+        public async Task AnAccountThatWaitsIsKeptAndGetsItsKeyOnceLetIn()
+        {
+
+            emsp!.ApproveDrivers = true;
+
+            using var admin   = await SignedInAs(User_Id.Parse("admin1"),  "systemadmin");
+            using var driver  = await SignedInAs(User_Id.Parse("driver1"), "driver");
+
+            var (status, signedUp) = await Send(admin, HttpMethod.Post, "api/v1/provider/signup", new { url = emsp.URL, username = "phone1", email = "phone1@example.org" });
+
+            Assert.That(status, Is.EqualTo(HttpStatusCode.OK), signedUp.ToString());
+
+            smartphone!.ProviderReportInterval = TimeSpan.Zero;
+
+            (_, var seen) = await Send(driver, HttpMethod.Get, "api/v1/provider");
+
+            var point = FreePoints().First();
+
+            (status, var refused) = await Send(driver, HttpMethod.Post, "api/v1/charging/sessions", new { locationId = point.Location.Id, evseUid = point.EVSE.Uid });
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(signedUp["message"]!.Value<String>(),                  Does.Contain("cannot charge with it yet"));
+                Assert.That(JObject.Parse(File.ReadAllText(AccountFile))["accountKey"], Is.Null, "a key the provider did not certify is kept");
+                Assert.That(emsp.AccountKeys,                                       Is.Empty);
+                Assert.That(seen["account"]!["accountKey"]!.Type,                   Is.EqualTo(JTokenType.Null), seen.ToString());
+                Assert.That(seen["standing"]!["state"]!.Value<String>(),            Is.EqualTo("pending"));
+                Assert.That(seen["standing"]!["message"]!.Value<String>(),          Does.Contain("waits for the operator"));
+                Assert.That(status,                                                 Is.EqualTo(HttpStatusCode.BadGateway), refused.ToString());
+                Assert.That(refused["error"]!.Value<String>(),                      Does.Contain("waits for the operator"));
+                Assert.That(emsp.Tickets,                                           Is.Empty, "a ticket was asked for in vain");
+            }
+
+            emsp.AccountState("phone1", "active");
+
+            (status, var started) = await Send(driver, HttpMethod.Post, "api/v1/charging/sessions", new { locationId = point.Location.Id, evseUid = point.EVSE.Uid });
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(status,                                                 Is.EqualTo(HttpStatusCode.Created), started.ToString());
+                Assert.That(emsp.AccountKeys,                                       Has.Count.EqualTo(1));
+                Assert.That(JObject.Parse(File.ReadAllText(AccountFile))["accountKey"]!.Value<String>(), Does.Contain("PRIVATE KEY"));
+            }
+
+        }
+
+        #endregion
+
+        #region ASuspendedAccountStartsNothing()
+
+        /// <summary>
+        /// An account the operator suspended starts nothing, and the driver is
+        /// told why, in the provider's words.
+        /// </summary>
+        [Test]
+        public async Task ASuspendedAccountStartsNothing()
+        {
+
+            var (admin, driver) = await WithAnAccount();
+
+            using var _admin = admin;
+            using var _driver = driver;
+
+            emsp!.AccountState("phone1", "suspended", "the last invoice is not paid");
+
+            var point = FreePoints().First();
+
+            var (status, refused) = await Send(driver, HttpMethod.Post, "api/v1/charging/sessions", new { locationId = point.Location.Id, evseUid = point.EVSE.Uid });
+
+            (_, var seen) = await Send(driver, HttpMethod.Get, "api/v1/provider");
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(status,                                          Is.EqualTo(HttpStatusCode.BadGateway), refused.ToString());
+                Assert.That(refused["error"]!.Value<String>(),               Does.Contain("the last invoice is not paid"));
+                Assert.That(seen["standing"]!["state"]!.Value<String>(),     Is.EqualTo("suspended"));
+                Assert.That(emsp.Tickets,                                    Is.Empty);
+            }
+
+        }
+
+        #endregion
+
+        #region TicketsAreHeldToTheLimitsOfTheAccount()
+
+        /// <summary>
+        /// The provider limits the tickets of the account: a limit the driver
+        /// chose higher, or did not choose, becomes the highest choice within
+        /// the provider's - 40 kWh within 25 kWh are 20 kWh, no time within 90
+        /// minutes is an hour -, and a limit of the power is the provider's.
+        /// The ticket the provider signs says so, and the page shows the
+        /// provider's limits.
+        /// </summary>
+        [Test]
+        public async Task TicketsAreHeldToTheLimitsOfTheAccount()
+        {
+
+            var (admin, driver) = await WithAnAccount();
+
+            using var _admin = admin;
+            using var _driver = driver;
+
+            emsp!.AccountLimits("phone1", new JObject(new JProperty("maxKW", 11), new JProperty("maxKWh", 25), new JProperty("maxMinutes", 90)));
+
+            var point = FreePoints().First();
+
+            var (status, started) = await Send(driver, HttpMethod.Post, "api/v1/charging/sessions", new { locationId = point.Location.Id, evseUid = point.EVSE.Uid, limit = new { kWh = 40 } });
+
+            Assert.That(status, Is.EqualTo(HttpStatusCode.Created), started.ToString());
+
+            var limits = Of(PayloadOf(emsp.Tickets[^1].Issued), "limits");
+
+            (_, var seen) = await Send(driver, HttpMethod.Get, "api/v1/provider");
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(Of(limits, "kW").     AsInt64(),                             Is.EqualTo(11));
+                Assert.That(Of(limits, "kWh").    AsInt64(),                             Is.EqualTo(20));
+                Assert.That(Of(limits, "minutes").AsInt64(),                             Is.EqualTo(60));
+                Assert.That(started["ticket"]!["limits"]!["kWh"]!.Value<Decimal>(),      Is.EqualTo(20m), started.ToString());
+                Assert.That(seen["standing"]!["limits"]!["maxKWh"]!.Value<Decimal>(),    Is.EqualTo(25m), seen.ToString());
+            }
+
+        }
+
+        #endregion
+
+        #region ATicketNothingWasStartedWithIsTakenBack()
+
+        /// <summary>
+        /// A provider that allows one open ticket at once: a ticket with which
+        /// nothing was started is taken back at once, and the next start gets
+        /// a ticket again.
+        /// </summary>
+        [Test]
+        public async Task ATicketNothingWasStartedWithIsTakenBack()
+        {
+
+            var (admin, driver) = await WithAnAccount();
+
+            using var _admin = admin;
+            using var _driver = driver;
+
+            emsp!.AccountLimits("phone1", new JObject(new JProperty("maxOpenTickets", 1)));
+            emsp.Misbehave = "refuseStart";
+
+            var point = FreePoints().First();
+
+            var (status, refused) = await Send(driver, HttpMethod.Post, "api/v1/charging/sessions", new { locationId = point.Location.Id, evseUid = point.EVSE.Uid });
+
+            Assert.That(status, Is.EqualTo(HttpStatusCode.BadGateway), refused.ToString());
+
+            var first = Convert.ToHexStringLower(Of(PayloadOf(emsp.Tickets[^1].Issued), "id").AsBytes());
+
+            Assert.That(emsp.RevokedTickets.TryGetValue(first, out var revoked) ? revoked.By : null, Is.EqualTo("phone1"), "the ticket nothing was started with was not taken back");
+
+            emsp.Misbehave = null;
+
+            (status, var started) = await Send(driver, HttpMethod.Post, "api/v1/charging/sessions", new { locationId = point.Location.Id, evseUid = point.EVSE.Uid });
+
+            Assert.That(status, Is.EqualTo(HttpStatusCode.Created), started.ToString());
+
+        }
+
+        #endregion
+
+        #region ATicketTakenBackIsReported()
+
+        /// <summary>
+        /// The operator of the provider takes the ticket of a session back: the
+        /// provider ends its start, and the phone reports the session's ticket
+        /// as taken back - when, and by whom.
+        /// </summary>
+        [Test]
+        public async Task ATicketTakenBackIsReported()
+        {
+
+            var (admin, driver) = await WithAnAccount();
+
+            using var _admin = admin;
+            using var _driver = driver;
+
+            var point = FreePoints().First();
+
+            var (status, started) = await Send(driver, HttpMethod.Post, "api/v1/charging/sessions", new { locationId = point.Location.Id, evseUid = point.EVSE.Uid });
+
+            Assert.That(status, Is.EqualTo(HttpStatusCode.Created), started.ToString());
+
+            emsp!.Revoke(started["ticket"]!["id"]!.Value<String>()!, "operator");
+
+            (_, var session) = await Send(driver, HttpMethod.Get, $"api/v1/charging/sessions/{started["id"]}");
+
+            var kept = JArray.Parse(File.ReadAllText(Path.Combine(directory, ChargingSessions.DefaultFileName))).Single()["report"]!;
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(session["provider"]?["state"]?.Value<String>(),      Is.EqualTo("ended"), session.ToString());
+                Assert.That(session["provider"]?["revokedBy"]?.Value<String>(),  Is.EqualTo("operator"));
+                Assert.That(session["provider"]?["revokedAt"],                   Is.Not.Null);
+                Assert.That(kept["revokedBy"]?.Value<String>(),                  Is.EqualTo("operator"), "what the provider said is not kept");
+            }
+
+        }
+
+        #endregion
+
+        #region AProviderThatSaysNothingOfTheAccountLetsItIn()
+
+        /// <summary>
+        /// A provider from before accounts had a state says nothing of the
+        /// account: it is let in, and its tickets are not limited.
+        /// </summary>
+        [Test]
+        public async Task AProviderThatSaysNothingOfTheAccountLetsItIn()
+        {
+
+            emsp!.Misbehave = "noAccount";
+
+            var (admin, driver) = await WithAnAccount();
+
+            using var _admin = admin;
+            using var _driver = driver;
+
+            var point = FreePoints().First();
+
+            var (status, started) = await Send(driver, HttpMethod.Post, "api/v1/charging/sessions", new { locationId = point.Location.Id, evseUid = point.EVSE.Uid });
+
+            (_, var seen) = await Send(driver, HttpMethod.Get, "api/v1/provider");
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(status,                                        Is.EqualTo(HttpStatusCode.Created), started.ToString());
+                Assert.That(seen["standing"]!["state"]!.Value<String>(),   Is.EqualTo("active"));
+                Assert.That(seen["standing"]!["limits"]!.Count(),          Is.Zero);
+            }
+
+        }
+
+        #endregion
+
     }
 
 }

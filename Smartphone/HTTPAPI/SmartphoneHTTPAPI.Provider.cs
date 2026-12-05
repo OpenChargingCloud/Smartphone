@@ -35,17 +35,18 @@ namespace cloud.charging.open.Smartphone
 
         /// <summary>
         /// GET /api/v1/provider: the account at the e-mobility provider -
-        /// where, as whom, its account key - without its password and key.
+        /// where, as whom, its account key - without its password and key -,
+        /// and where it stands there, as the provider says now.
         /// </summary>
-        private Task<HTTPResponse> GetProvider(HTTPRequest Request)
+        private async Task<HTTPResponse> GetProvider(HTTPRequest Request)
         {
 
             if (!TryAuthorize(Request, Permission.Read(SmartphoneAccess.Provider), false, out _, out var refused))
-                return Task.FromResult(refused);
+                return refused;
 
-            return Task.FromResult(
-                       JSONResponse(Request, HTTPStatusCode.OK, Smartphone.ProviderJSON())
-                   );
+            await Smartphone.StandingFromProviderAsync();
+
+            return JSONResponse(Request, HTTPStatusCode.OK, Smartphone.ProviderJSON());
 
         }
 

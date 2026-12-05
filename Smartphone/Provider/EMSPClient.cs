@@ -299,6 +299,19 @@ namespace cloud.charging.open.Smartphone.Provider
 
         #endregion
 
+        #region RevokeTicketAsync(TicketId)
+
+        /// <summary>
+        /// POST /api/v1/tickets/{id}/revoke: the ticket taken back - no start
+        /// is made with it any more, and it no longer counts among the
+        /// account's open tickets.
+        /// </summary>
+        public Task<EMSPAnswer> RevokeTicketAsync(String TicketId)
+
+            => SignedInAsync(HTTPMethod.POST, $"api/v1/tickets/{TicketId}/revoke", new JObject());
+
+        #endregion
+
 
         #region (private) SignedInAsync(Method, Path, Body)
 

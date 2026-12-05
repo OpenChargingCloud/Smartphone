@@ -199,8 +199,15 @@ namespace cloud.charging.open.Smartphone
 
                 if (start is null)
                 {
+
                     Log.Warning($"'{Who}' wanted to charge at {location.Name}, {evse.EVSEId}, and {ticket.Party} started nothing: {problem}", "charging", "provider");
+
+                    // Nothing was started with it: taken back, so that it no
+                    // longer counts among the account's open tickets.
+                    await RevokeUnusedTicketAsync(ticket);
+
                     return ChargingStart.Refused(ChargingRefusal.Provider, problem ?? "The e-mobility provider started nothing.");
+
                 }
 
             }
@@ -228,7 +235,7 @@ namespace cloud.charging.open.Smartphone
             Log.Notice($"'{Who}' started charging at {location.Name}, {evse.EVSEId}, with {session.PowerKW:0.#} kW until {session.TargetEnergyKWh:0.#} kWh" +
                        (anchor is not null ? $" for {session.PricePerKWh:0.00##} {session.Currency} per kWh, as its checked proof says" : "") +
                        (ticket is not null && start is not null
-                            ? $", through {ticket.Party} with the charging ticket {ticket.Id}{(Limits is not null ? $", limited to {Limits.InWords}," : "")} and the token {start.Token} - as {ticket.Party} reports it, simulated until it does"
+                            ? $", through {ticket.Party} with the charging ticket {ticket.Id}{(ticket.Limits is not null ? $", limited to {ticket.Limits.InWords}," : "")} and the token {start.Token} - as {ticket.Party} reports it, simulated until it does"
                             :  " - simulated: no e-mobility provider was asked") +
                        $". The session is {session.Id}.",
                        "charging", "web");

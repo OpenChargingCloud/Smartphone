@@ -45,9 +45,9 @@ namespace cloud.charging.open.Smartphone.Provider
     /// <param name="Password">Its password: one the phone made, or the driver's.</param>
     /// <param name="Party">The provider's name for itself in a ticket: "DE*GDF".</param>
     /// <param name="IssuerPEM">The certificate of the provider's ticket issuer, as the phone was given it when it signed in.</param>
-    /// <param name="AccountKeyPEM">The phone's account key, PKCS#8.</param>
-    /// <param name="AccountCertificatePEM">Its certificate, by the provider's account CA.</param>
-    /// <param name="AccountCertificateId">The SHA-256 of that certificate, hex: the kid of the account's signature.</param>
+    /// <param name="AccountKeyPEM">The phone's account key, PKCS#8 - null while the account waits to be let in, as the provider certifies no key until then.</param>
+    /// <param name="AccountCertificatePEM">Its certificate, by the provider's account CA - null while there is no key.</param>
+    /// <param name="AccountCertificateId">The SHA-256 of that certificate, hex: the kid of the account's signature - null while there is no key.</param>
     /// <param name="Since">When the phone signed up or in.</param>
     /// <param name="MadeUp">Whether the phone made the account, and its password, itself.</param>
     public sealed record ProviderAccount(String          URL,
@@ -56,12 +56,24 @@ namespace cloud.charging.open.Smartphone.Provider
                                          String          Password,
                                          String          Party,
                                          String          IssuerPEM,
-                                         String          AccountKeyPEM,
-                                         String          AccountCertificatePEM,
-                                         String          AccountCertificateId,
+                                         String?         AccountKeyPEM,
+                                         String?         AccountCertificatePEM,
+                                         String?         AccountCertificateId,
                                          DateTimeOffset  Since,
                                          Boolean         MadeUp)
     {
+
+        #region IsCertified
+
+        /// <summary>
+        /// Whether the provider certified an account key of this phone: not
+        /// while the account waits to be let in.
+        /// </summary>
+        [MemberNotNullWhen(true, nameof(AccountKeyPEM), nameof(AccountCertificatePEM), nameof(AccountCertificateId))]
+        public Boolean IsCertified
+            => AccountKeyPEM is not null && AccountCertificatePEM is not null && AccountCertificateId is not null;
+
+        #endregion
 
         #region AccountKey() / Issuer() / AccountCertificate()
 
@@ -71,7 +83,7 @@ namespace cloud.charging.open.Smartphone.Provider
         public ECDsa AccountKey()
         {
             var key = ECDsa.Create();
-            key.ImportFromPem(AccountKeyPEM);
+            key.ImportFromPem(AccountKeyPEM ?? throw new InvalidOperationException("The account has no account key yet."));
             return key;
         }
 
@@ -87,7 +99,7 @@ namespace cloud.charging.open.Smartphone.Provider
         /// </summary>
         public X509Certificate2 AccountCertificate()
 
-            => X509Certificate2.CreateFromPem(AccountCertificatePEM);
+            => X509Certificate2.CreateFromPem(AccountCertificatePEM ?? throw new InvalidOperationException("The account has no account key yet."));
 
         #endregion
 
@@ -95,21 +107,34 @@ namespace cloud.charging.open.Smartphone.Provider
         #region ToStorageJSON() / TryParseStorage(JSON, out Account, out Error)
 
         /// <summary>
-        /// The account as its file keeps it, password and key and all.
+        /// The account as its file keeps it, password and key and all - no key
+        /// while it waits to be let in.
         /// </summary>
         public JObject ToStorageJSON()
+        {
 
-            => new (new JProperty("url",                    URL),
-                    new JProperty("username",               Username),
-                    new JProperty("email",                  EMail),
-                    new JProperty("password",               Password),
-                    new JProperty("madeUp",                 MadeUp),
-                    new JProperty("party",                  Party),
-                    new JProperty("issuer",                 IssuerPEM),
-                    new JProperty("accountKey",             AccountKeyPEM),
-                    new JProperty("accountCertificate",     AccountCertificatePEM),
-                    new JProperty("accountCertificateId",   AccountCertificateId),
-                    new JProperty("since",                  Since.ToString("o")));
+            var json = new JObject(
+                           new JProperty("url",                    URL),
+                           new JProperty("username",               Username),
+                           new JProperty("email",                  EMail),
+                           new JProperty("password",               Password),
+                           new JProperty("madeUp",                 MadeUp),
+                           new JProperty("party",                  Party),
+                           new JProperty("issuer",                 IssuerPEM)
+                       );
+
+            if (IsCertified)
+            {
+                json.Add(new JProperty("accountKey",            AccountKeyPEM));
+                json.Add(new JProperty("accountCertificate",    AccountCertificatePEM));
+                json.Add(new JProperty("accountCertificateId",  AccountCertificateId));
+            }
+
+            json.Add(new JProperty("since", Since.ToString("o")));
+
+            return json;
+
+        }
 
         /// <summary>
         /// The account as its file kept it.
@@ -126,23 +151,34 @@ namespace cloud.charging.open.Smartphone.Provider
 
                 String Text(String Name) => JSON.Value<String>(Name) is { Length: > 0 } text ? text : throw new FormatException($"'{Name}' is missing.");
 
+                // An account key with its certificate, or - while the account
+                // waits to be let in - none of the three.
+                var withKey   = JSON["accountKey"] is not null || JSON["accountCertificate"] is not null || JSON["accountCertificateId"] is not null;
+
                 Account = new ProviderAccount(Text("url"),
                                               Text("username"),
                                               JSON.Value<String>("email") ?? "",
                                               Text("password"),
                                               Text("party"),
                                               Text("issuer"),
-                                              Text("accountKey"),
-                                              Text("accountCertificate"),
-                                              Text("accountCertificateId"),
+                                              withKey   ? Text("accountKey")           : null,
+                                              withKey   ? Text("accountCertificate")   : null,
+                                              withKey   ? Text("accountCertificateId") : null,
                                               DateTimeOffset.Parse(Text("since"), CultureInfo.InvariantCulture),
                                               JSON.Value<Boolean?>("madeUp") ?? false);
+
+                using var issuer = Account.Issuer();
+
+                if (!Account.IsCertified)
+                {
+                    Error = null;
+                    return true;
+                }
 
                 // What is kept has to be what it says: a key the certificate is
                 // of, and certificates that can be read.
                 using var key          = Account.AccountKey();
                 using var certificate  = Account.AccountCertificate();
-                using var issuer       = Account.Issuer();
                 using var certified    = certificate.GetECDsaPublicKey() ?? throw new FormatException("the account certificate is of no key on P-256.");
 
                 if (!certified.ExportSubjectPublicKeyInfo().AsSpan().SequenceEqual(key.ExportSubjectPublicKeyInfo()))
@@ -166,12 +202,13 @@ namespace cloud.charging.open.Smartphone.Provider
         #region ToJSON()
 
         /// <summary>
-        /// The account as a page shows it: not its password, and not its key.
+        /// The account as a page shows it: not its password, and not its key -
+        /// its certificate, where there is one.
         /// </summary>
         public JObject ToJSON()
         {
 
-            using var certificate  = AccountCertificate();
+            using var certificate  = IsCertified ? AccountCertificate() : null;
             using var issuer       = Issuer();
 
             return new JObject(
@@ -181,7 +218,7 @@ namespace cloud.charging.open.Smartphone.Provider
                        new JProperty("madeUp",       MadeUp),
                        new JProperty("party",        Party),
                        new JProperty("since",        Since.ToString("o")),
-                       new JProperty("accountKey",   new JObject(
+                       new JProperty("accountKey",   certificate is null ? null : new JObject(
                            new JProperty("id",         AccountCertificateId),
                            new JProperty("subject",    certificate.Subject),
                            new JProperty("issuer",     certificate.Issuer),

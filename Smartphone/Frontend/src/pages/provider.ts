@@ -1,4 +1,4 @@
-import { api, type ProviderAccount, type ProviderSettings } from '../api/client';
+import { api, type AccountTicketLimits, type ProviderAccount, type ProviderSettings, type ProviderStanding } from '../api/client';
 import { auth } from '../auth';
 import { dayAndTime } from '../charging/words';
 import { must } from '@node/html';
@@ -7,6 +7,33 @@ import { mayButNot, reloadButton, shell } from '@node/shell';
 import { errorMessage, field, whileSaving } from '@node/ui';
 import { typedSinceDrawn, unsaved } from '@node/unsaved';
 import { html, nothing, render, type TemplateResult } from '@node/view';
+
+/** The state of the account at its provider, in words. */
+export function standingWord(State: string): string {
+
+    switch (State) {
+        case 'active':     return 'let in';
+        case 'pending':    return "waits to be let in by the provider's operator";
+        case 'suspended':  return "suspended by the provider's operator";
+        default:           return State;
+    }
+
+}
+
+/** The most a ticket of the account may promise, in words: "11 kW", "25 kWh", ... */
+export function limitsInWords(Limits: AccountTicketLimits): string[] {
+
+    const words: string[] = [];
+
+    if (Limits.maxKW           !== undefined) words.push(`${Limits.maxKW} kW at the most`);
+    if (Limits.maxKWh          !== undefined) words.push(`${Limits.maxKWh} kWh at the most`);
+    if (Limits.maxMinutes      !== undefined) words.push(`${Limits.maxMinutes} minutes at the most`);
+    if (Limits.maxValidityDays !== undefined) words.push(`good for ${Limits.maxValidityDays} day(s) at the most`);
+    if (Limits.maxOpenTickets  !== undefined) words.push(`${Limits.maxOpenTickets} open at once at the most`);
+
+    return words;
+
+}
 
 /**
  * The account of this phone at an e-mobility provider: made by the phone -
@@ -60,7 +87,7 @@ export const providerPage: Page = {
                 ${said !== null ? html`<div class="notice" id="provider-note" role="status">${said}</div>` : nothing}
 
                 <div class="cards">
-                    ${settings.account !== null ? accountView(settings.account, settings.ticketValidity) : signUpView()}
+                    ${settings.account !== null ? accountView(settings.account, settings.standing, settings.ticketValidity) : signUpView()}
                 </div>
 
             `);
@@ -68,7 +95,9 @@ export const providerPage: Page = {
         }
 
 
-        function accountView(account: ProviderAccount, validity: number): TemplateResult {
+        function accountView(account: ProviderAccount, standing: ProviderStanding | null, validity: number): TemplateResult {
+
+            const limits = standing !== null ? limitsInWords(standing.limits) : [];
 
             return html`
 
@@ -76,12 +105,18 @@ export const providerPage: Page = {
 
                     <h2><i class="fa-solid fa-id-card"></i> ${account.party}</h2>
 
+                    ${standing !== null && standing.message !== null ? html`
+                        <div class="notice provider-standing" id="provider-standing" role="status">${standing.message}</div>
+                    ` : nothing}
+
                     <div class="kv-list">
                         ${kv('Provider',      account.url)}
                         ${kv('Account',       account.username)}
                         ${account.email.length > 0 ? kv('E-mail', account.email) : nothing}
                         ${kv('Password',      account.madeUp ? 'made up by this phone, and kept by it alone' : 'the driver\'s, kept by this phone')}
                         ${kv('Since',         dayAndTime(account.since))}
+                        ${standing !== null ? kv('State', standingWord(standing.state)) : nothing}
+                        ${limits.length > 0 ? kv('Tickets', limits.join(', ')) : nothing}
                     </div>
 
                     ${mayChange ? html`
@@ -97,12 +132,16 @@ export const providerPage: Page = {
 
                     <h2><i class="fa-solid fa-key"></i> Account key</h2>
 
-                    <div class="kv-list">
-                        ${kv('Certificate',   html`<span class="commit">${account.accountKey.id}</span>`)}
-                        ${kv('Subject',       account.accountKey.subject)}
-                        ${kv('Certified by',  account.accountKey.issuer)}
-                        ${kv('Valid until',   dayAndTime(account.accountKey.notAfter))}
-                    </div>
+                    ${account.accountKey !== null ? html`
+                        <div class="kv-list">
+                            ${kv('Certificate',   html`<span class="commit">${account.accountKey.id}</span>`)}
+                            ${kv('Subject',       account.accountKey.subject)}
+                            ${kv('Certified by',  account.accountKey.issuer)}
+                            ${kv('Valid until',   dayAndTime(account.accountKey.notAfter))}
+                        </div>
+                    ` : html`
+                        <p id="provider-no-key">None yet: the provider certifies a key once it has let the account in, and this phone asks for one then.</p>
+                    `}
 
                     <p class="small muted">
                         Made on this phone; the provider got a signing request and certified the key it carries.

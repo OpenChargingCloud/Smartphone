@@ -64,6 +64,11 @@ namespace cloud.charging.open.Smartphone
         private          EMSPClient?       providerClient;
 
         /// <summary>
+        /// Where the account stands at the provider, as it said last.
+        /// </summary>
+        private          ProviderStanding? providerStanding;
+
+        /// <summary>
         /// How long after its ticket ran out the provider is still asked what
         /// became of a start: long enough for the operator's charge detail
         /// record, not for ever.
@@ -96,6 +101,13 @@ namespace cloud.charging.open.Smartphone
         /// </summary>
         public ProviderAccount?  ProviderAccount
             => provider;
+
+        /// <summary>
+        /// Where the account stands at its e-mobility provider, as it said the
+        /// last time it was asked - or null, where it was not asked yet.
+        /// </summary>
+        public ProviderStanding? ProviderStanding
+            => providerStanding;
 
         /// <summary>
         /// How often the provider is asked at most what became of one session
@@ -265,52 +277,114 @@ namespace cloud.charging.open.Smartphone
             if (String.IsNullOrEmpty(party) || String.IsNullOrEmpty(issuerPEM))
                 return new ProviderResult(false, $"The e-mobility provider at {URL} says nothing of its charging tickets: no name of its own, or no ticket issuer. Is it one?", Upstream: true);
 
-            // The phone's account key: made here, and never anywhere else. The
-            // provider gets a signing request and takes nothing from it but the
-            // key, which the request proves the phone holds.
+            var standing  = ProviderStanding.Of(tickets.JSON, TimeProvider.GetUtcNow());
+
+            var account   = new ProviderAccount(URL.TrimEnd('/') + "/",
+                                                Username,
+                                                EMail,
+                                                Password,
+                                                party,
+                                                issuerPEM,
+                                                null,
+                                                null,
+                                                null,
+                                                TimeProvider.GetUtcNow(),
+                                                MadeUp);
+
+            // Not let in yet: kept without an account key, which the provider
+            // certifies none of until then - the phone asks for one as soon as
+            // it is let in. Suspended: kept as well, the operator may let it in
+            // again.
+            if (!standing.IsActive)
+            {
+
+                if (!TryWriteOwnerOnly(ProviderAccountFile, account.ToStorageJSON(), out var notKept))
+                    return new ProviderResult(false, $"The account at {URL} could not be written down: {notKept}", NotSaved: true);
+
+                provider         = account;
+                providerClient   = Client;
+                providerStanding = standing;
+
+                Log.Notice($"'{Who}' {(MadeUp ? "made" : "took")} the account '{Username}' at the e-mobility provider {party} at {URL}, which is {standing.State} there: {standing.WhyNotActive} " +
+                           "It gets an account key of this phone once it is let in.",
+                           "provider", "web");
+
+                return new ProviderResult(true, $"This phone {(MadeUp ? "has" : "signs in with")} the account '{Username}' at {party} now, and cannot charge with it yet: {standing.WhyNotActive} " +
+                                                "It asks for an account key as soon as the account is let in.");
+
+            }
+
+            var (certified, problem) = await CertifyAsync(Client, account);
+
+            if (certified is null)
+                return problem!;
+
+            provider         = certified;
+            providerClient   = Client;
+            providerStanding = standing;
+
+            Log.Notice($"'{Who}' {(MadeUp ? "made" : "took")} the account '{Username}' at the e-mobility provider {party} at {URL}; " +
+                       $"this phone's account key is certified there ({certified.AccountCertificateId![..16]}…), and every start asks for a charging ticket of its own.",
+                       "provider", "web");
+
+            return new ProviderResult(true, MadeUp
+                                                ? $"This phone has the account '{Username}' at {party} now, with a password of its own, and an account key the provider certified."
+                                                : $"This phone signs in at {party} as '{Username}' now, with an account key the provider certified.");
+
+        }
+
+        #endregion
+
+        #region (private) CertifyAsync(Client, Account)
+
+        /// <summary>
+        /// An account key of this phone, made here and never anywhere else, and
+        /// certified by the provider - kept with the account. The provider gets
+        /// a signing request and takes nothing from it but the key, which the
+        /// request proves the phone holds.
+        /// </summary>
+        private async Task<(ProviderAccount? Account, ProviderResult? Problem)> CertifyAsync(EMSPClient       Client,
+                                                                                            ProviderAccount  Account)
+        {
+
+            var URL = Account.URL;
+
             using var accountKey  = ChargingTickets.NewKey();
             var csr               = new CertificateRequest("CN=" + Environment.MachineName, accountKey, HashAlgorithmName.SHA256).CreateSigningRequestPem();
             var certified         = await Client.AccountKeyAsync(csr, $"Smartphone {Environment.MachineName}");
 
             if (!certified.Success)
-                return new ProviderResult(false, $"The e-mobility provider at {URL} certified no account key of this phone: {certified.Problem}", Upstream: certified.Status == 0);
+                return (null, new ProviderResult(false, $"The e-mobility provider at {URL} certified no account key of this phone: {certified.Problem}", Upstream: certified.Status == 0));
 
             var certificatePEM  = certified.JSON?["certificate"]?.Value<String>();
             var certificateId   = certified.JSON?["accountCertificate"]?["id"]?.Value<String>();
 
             if (String.IsNullOrEmpty(certificatePEM) || String.IsNullOrEmpty(certificateId))
-                return new ProviderResult(false, $"The e-mobility provider at {URL} answered the account key with no certificate.", Upstream: true);
+                return (null, new ProviderResult(false, $"The e-mobility provider at {URL} answered the account key with no certificate.", Upstream: true));
 
             try
             {
 
                 using var certificate  = X509Certificate2.CreateFromPem(certificatePEM);
-                using var issuer       = X509Certificate2.CreateFromPem(issuerPEM);
                 using var ofKey        = certificate.GetECDsaPublicKey();
 
                 if (ofKey is null || !ofKey.ExportSubjectPublicKeyInfo().AsSpan().SequenceEqual(accountKey.ExportSubjectPublicKeyInfo()))
-                    return new ProviderResult(false, $"The e-mobility provider at {URL} certified another key than the one this phone asked for.", Upstream: true);
+                    return (null, new ProviderResult(false, $"The e-mobility provider at {URL} certified another key than the one this phone asked for.", Upstream: true));
 
                 if (!String.Equals(certificateId, Convert.ToHexString(SHA256.HashData(certificate.RawData)), StringComparison.OrdinalIgnoreCase))
-                    return new ProviderResult(false, $"The e-mobility provider at {URL} names the account certificate otherwise than by its SHA-256.", Upstream: true);
+                    return (null, new ProviderResult(false, $"The e-mobility provider at {URL} names the account certificate otherwise than by its SHA-256.", Upstream: true));
 
             }
             catch (CryptographicException e)
             {
-                return new ProviderResult(false, $"The e-mobility provider at {URL} sent a certificate that cannot be read: {e.Message}", Upstream: true);
+                return (null, new ProviderResult(false, $"The e-mobility provider at {URL} sent a certificate that cannot be read: {e.Message}", Upstream: true));
             }
 
-            var account = new ProviderAccount(URL.TrimEnd('/') + "/",
-                                              Username,
-                                              EMail,
-                                              Password,
-                                              party,
-                                              issuerPEM,
-                                              accountKey.ExportPkcs8PrivateKeyPem(),
-                                              certificatePEM,
-                                              certificateId.ToLowerInvariant(),
-                                              TimeProvider.GetUtcNow(),
-                                              MadeUp);
+            var account = Account with {
+                              AccountKeyPEM          = accountKey.ExportPkcs8PrivateKeyPem(),
+                              AccountCertificatePEM  = certificatePEM,
+                              AccountCertificateId   = certificateId.ToLowerInvariant()
+                          };
 
             if (!TryWriteOwnerOnly(ProviderAccountFile, account.ToStorageJSON(), out var error))
             {
@@ -319,20 +393,99 @@ namespace cloud.charging.open.Smartphone
                 // phone is certified that nobody has.
                 await Client.RevokeAccountKeyAsync(certificateId);
 
-                return new ProviderResult(false, $"The account at {URL} could not be written down: {error}", NotSaved: true);
+                return (null, new ProviderResult(false, $"The account at {URL} could not be written down: {error}", NotSaved: true));
 
             }
 
-            provider        = account;
-            providerClient  = Client;
+            return (account, null);
 
-            Log.Notice($"'{Who}' {(MadeUp ? "made" : "took")} the account '{Username}' at the e-mobility provider {party} at {URL}; " +
-                       $"this phone's account key is certified there ({certificateId[..16]}…), and every start asks for a charging ticket of its own.",
-                       "provider", "web");
+        }
 
-            return new ProviderResult(true, MadeUp
-                                                ? $"This phone has the account '{Username}' at {party} now, with a password of its own, and an account key the provider certified."
-                                                : $"This phone signs in at {party} as '{Username}' now, with an account key the provider certified.");
+        #endregion
+
+        #region StandingAtProviderAsync(CancellationToken = default)
+
+        /// <summary>
+        /// Where the account stands at the provider now, as it says: let in or
+        /// not, and the most a ticket of it may promise - and, once it was let
+        /// in, an account key of this phone certified for it where it had none.
+        /// Null with why, where the provider could not be asked.
+        /// </summary>
+        public async Task<(ProviderStanding? Standing, String? Error)> StandingAtProviderAsync(CancellationToken CancellationToken = default)
+        {
+
+            await providerLock.WaitAsync(CancellationToken);
+
+            try
+            {
+
+                if (provider is not ProviderAccount account)
+                    return (null, "This phone has no account at an e-mobility provider.");
+
+                var client   = ClientOf(account);
+                var tickets  = await client.TicketsAsync();
+
+                if (!tickets.Success)
+                    return (null, $"{account.Party} did not say where the account '{account.Username}' stands: {tickets.Problem}");
+
+                var standing = ProviderStanding.Of(tickets.JSON, TimeProvider.GetUtcNow());
+
+                if (providerStanding?.State != standing.State)
+                    Log.Info($"The account '{account.Username}' at {account.Party} is {standing.State}{(standing.WhyNotActive is String why ? $": {why}" : "")}.", "provider");
+
+                providerStanding = standing;
+
+                if (standing.IsActive && !account.IsCertified)
+                {
+
+                    var (certified, problem) = await CertifyAsync(client, account);
+
+                    if (certified is null)
+                        return (standing, problem!.Message);
+
+                    provider = certified;
+
+                    Log.Notice($"The account '{account.Username}' at {account.Party} was let in, and this phone's account key is certified there now ({certified.AccountCertificateId![..16]}…).",
+                               "provider");
+
+                }
+
+                return (standing, null);
+
+            }
+            finally
+            {
+                providerLock.Release();
+            }
+
+        }
+
+        #endregion
+
+        #region StandingFromProviderAsync(CancellationToken = default)
+
+        /// <summary>
+        /// Where the account stands at the provider, asked for a page: at most
+        /// every <see cref="ProviderReportInterval"/>, and waited for no longer
+        /// than <see cref="ProviderReportWait"/> - what comes later is kept, and
+        /// shown on the next ask.
+        /// </summary>
+        public async Task StandingFromProviderAsync(CancellationToken CancellationToken = default)
+        {
+
+            if (provider is null || !IsReportDue("", TimeProvider.GetUtcNow()))
+                return;
+
+            var asking = StandingAtProviderAsync();
+
+            try
+            {
+                await Task.WhenAny(asking, Task.Delay(ProviderReportWait, CancellationToken));
+            }
+            catch (OperationCanceledException)
+            {
+                // The page went away: what the provider says is kept all the same.
+            }
 
         }
 
@@ -362,7 +515,10 @@ namespace cloud.charging.open.Smartphone
                 if (Sessions.Active(TimeProvider.GetUtcNow()).FirstOrDefault(session => session.Start is not null) is ChargingSession charging)
                     return new ProviderResult(false, $"This phone is charging through {account.Party} at {charging.EVSEId} ({charging.Id}): stop the session first, as only the account can.");
 
-                var revoked = await ClientOf(account).RevokeAccountKeyAsync(account.AccountCertificateId);
+                // An account that was never let in has no key to take back.
+                var revoked = account.IsCertified
+                                  ? await ClientOf(account).RevokeAccountKeyAsync(account.AccountCertificateId)
+                                  : new EMSPAnswer(true, 200, null, null);
 
                 try
                 {
@@ -373,8 +529,9 @@ namespace cloud.charging.open.Smartphone
                     return new ProviderResult(false, $"The account could not be forgotten: '{ProviderAccountFile}' could not be deleted: {e.Message}", NotSaved: true);
                 }
 
-                provider        = null;
-                providerClient  = null;
+                provider          = null;
+                providerClient    = null;
+                providerStanding  = null;
 
                 Log.Notice($"'{Who}' had this phone forget its account '{account.Username}' at {account.Party} ({account.URL})" +
                            (revoked.Success ? "; its account key is taken back there." : $"; its account key could not be taken back there: {revoked.Problem}"),
@@ -402,11 +559,13 @@ namespace cloud.charging.open.Smartphone
         public JObject ProviderJSON()
         {
 
-            var account = provider;
+            var account   = provider;
+            var standing  = account is not null ? providerStanding : null;
 
             return new JObject(
                        new JProperty("set",             account is not null),
                        new JProperty("account",         account?.ToJSON()),
+                       new JProperty("standing",        standing?.ToJSON()),
                        new JProperty("ticketValidity",  (Int32) ChargingTickets.Validity.TotalMinutes),
                        new JProperty("directory",       ProviderPath)
                    );
@@ -424,15 +583,36 @@ namespace cloud.charging.open.Smartphone
         /// that key and the phone's account key - and back from the provider
         /// signed by its key and the provider's, the account's signature gone.
         /// Kept, with its key. With the limits the driver chose for this
-        /// start, where any: part of what both sign.
+        /// start, where any, held to those of the account at the provider:
+        /// part of what both sign. Asked for only where the provider lets the
+        /// account in - which it is asked first.
         /// </summary>
         public async Task<(IssuedTicket? Ticket, String? Error)> TicketForStartAsync(String             EVSEId,
                                                                                     TicketLimits?      Limits             = null,
                                                                                     CancellationToken  CancellationToken  = default)
         {
 
+            if (provider is null)
+                return (null, "This phone has no account at an e-mobility provider.");
+
+            var (standing, notAsked) = await StandingAtProviderAsync(CancellationToken);
+
             if (provider is not ProviderAccount account)
                 return (null, "This phone has no account at an e-mobility provider.");
+
+            if (standing is null)
+                return (null, notAsked);
+
+            if (standing.WhyNotActive is String notActive)
+                return (null, $"{account.Party} issues no charging ticket for {EVSEId}: {notActive}");
+
+            if (!account.IsCertified)
+                return (null, $"{account.Party} let the account in, and certified no account key of this phone: {notAsked}");
+
+            Limits = standing.Limits.Within(Limits, out var heldTo);
+
+            if (heldTo is not null)
+                Log.Info($"The charging ticket for {EVSEId} is held to {heldTo}: the most {account.Party} lets a ticket of the account '{account.Username}' promise.", "provider", "charging");
 
             using var ticketKey   = ChargingTickets.NewKey();
             using var accountKey  = account.AccountKey();
@@ -479,6 +659,33 @@ namespace cloud.charging.open.Smartphone
                      "provider", "charging");
 
             return (ticket, null);
+
+        }
+
+        #endregion
+
+        #region (private) RevokeUnusedTicketAsync(Ticket)
+
+        /// <summary>
+        /// A ticket nothing was started with, taken back at the provider: no
+        /// start is made with it any more, and it no longer counts among the
+        /// open tickets of the account, of which the provider may allow only
+        /// so many. Where the provider cannot be asked, it runs out by itself.
+        /// </summary>
+        private async Task RevokeUnusedTicketAsync(IssuedTicket Ticket)
+        {
+
+            if (provider is not ProviderAccount account || account.Party != Ticket.Party)
+                return;
+
+            var revoked = await ClientOf(account).RevokeTicketAsync(Ticket.Id);
+
+            if (revoked.Success)
+                Log.Info($"The charging ticket {Ticket.Id}, with which nothing was started, is taken back at {account.Party}.", "provider", "charging");
+
+            // 404 or 405: a provider that takes no ticket back - it runs out.
+            else if (revoked.Status is not (404 or 405))
+                Log.Warning($"The charging ticket {Ticket.Id}, with which nothing was started, could not be taken back at {account.Party}, and runs out at {Ticket.NotAfter:o}: {revoked.Problem}", "provider", "charging");
 
         }
 
@@ -651,8 +858,9 @@ namespace cloud.charging.open.Smartphone
         }
 
         /// <summary>
-        /// Whether the provider may be asked of the given session now - and if
-        /// so, that it is being asked, so that nobody else asks at once.
+        /// Whether the provider may be asked of the given session now - of the
+        /// account itself by the empty id - and if so, that it is being asked,
+        /// so that nobody else asks at once.
         /// </summary>
         private Boolean IsReportDue(String Id, DateTimeOffset Now)
         {
@@ -691,6 +899,37 @@ namespace cloud.charging.open.Smartphone
 
             if (report is null)
                 return;
+
+            // Ended, and not by a stop of this phone: the ticket may have been
+            // taken back, by the operator of the provider - which only the
+            // provider's list of the account's tickets says.
+            if (Session.Report?.RevokedAt is DateTimeOffset revokedBefore)
+                report = report with { RevokedAt = revokedBefore, RevokedBy = Session.Report.RevokedBy };
+
+            else if (report.State == "ended" && report.EndedAt is not null)
+            {
+
+                var tickets = await ClientOf(Account).TicketsAsync();
+
+                if (tickets.Success &&
+                    (tickets.JSON?["tickets"] as JArray ?? []).OfType<JObject>().
+                        FirstOrDefault(ticket => String.Equals(ticket.Value<String>("id"), Session.Ticket.Id, StringComparison.OrdinalIgnoreCase)) is JObject issued &&
+                    issued.Value<String>("status") == "revoked")
+                {
+
+                    report = report with {
+                                 RevokedAt = DateTimeOffset.TryParse(issued.Value<String>("revokedAt"), System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None, out var revokedAt)
+                                                 ? revokedAt
+                                                 : report.EndedAt,
+                                 RevokedBy = issued.Value<String>("revokedBy")
+                             };
+
+                    Log.Warning($"{Account.Party} took the charging ticket {Session.Ticket.Id} of the session {Session.Id} back{(report.RevokedBy is String by ? $" - '{by}' did" : "")}: " +
+                                $"its token {Session.Start!.Token} is blocked.", "provider", "charging");
+
+                }
+
+            }
 
             if (!Sessions.TryReport(Session.Id, report, out var reported, out var error))
             {

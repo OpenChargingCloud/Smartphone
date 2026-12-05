@@ -106,7 +106,12 @@ export function reportedInWords(Session: ChargingSession): string {
                      ? ` ${liveLinkInWords(Session)}`
                      : '';
 
-    return `${what}${cost} Last heard from the e-mobility provider at ${clock(report.receivedAt)}.${live}`;
+    // Taken back by the provider's operator, or by the account: no start with its ticket any more.
+    const revoked = report.revokedAt !== undefined
+                        ? ` The e-mobility provider took its charging ticket back at ${clock(report.revokedAt)}${report.revokedBy !== undefined && report.revokedBy !== null ? ` (${report.revokedBy})` : ''}, and blocked its token.`
+                        : '';
+
+    return `${what}${cost}${revoked} Last heard from the e-mobility provider at ${clock(report.receivedAt)}.${live}`;
 
 }
 
