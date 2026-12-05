@@ -1091,8 +1091,10 @@ namespace cloud.charging.open.Smartphone.Charging
             else if (verification.Bindings.DistinctBy(attested => attested.Key.CanonicalId).ToArray() is { Length: not 1 } keys)
                 noKey = $"Its readings are of times its meter had {keys.Length} different keys.";
 
-            else if (verification.Bindings[0].Key.Key.X is null || verification.Bindings[0].Key.Key.Y is null)
-                noKey = $"The key {verification.Bindings[0].Key.Id} of the meter {serial} is no point of P-256.";
+            // A meter key may be of another curve or algorithm, and then has
+            // no X and Y of P-256: ChargyCore checks ECDSA over P-256 alone.
+            else if (verification.Bindings[0].Key is not { Algorithm: VerifiedMeasurementPublicKey.ECDSAsecp256r1, Key: { X: not null, Y: not null } })
+                noKey = $"The key {verification.Bindings[0].Key.Id} of the meter {serial} is no key of ECDSA over P-256, but of {verification.Bindings[0].Key.Algorithm}.";
 
             else
                 binding = verification.Bindings[0];
@@ -1104,7 +1106,7 @@ namespace cloud.charging.open.Smartphone.Charging
 
                 try
                 {
-                    result = Validate(document, binding.Key.Key.X!, binding.Key.Key.Y!);
+                    result = Validate(document, binding.Key.Key!.X!, binding.Key.Key.Y!);
                 }
                 catch (Exception e)
                 {
