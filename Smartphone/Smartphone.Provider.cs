@@ -24,6 +24,8 @@ using System.Security.Cryptography.X509Certificates;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 
+using COSEAlgorithm = org.GraphDefined.Vanaheimr.Illias.COSEAlgorithm;
+
 using cloud.charging.open.protocols.WWCP.Node;
 
 using cloud.charging.open.Smartphone.Charging;
@@ -314,7 +316,7 @@ namespace cloud.charging.open.Smartphone
 
             }
 
-            var (certified, problem) = await CertifyAsync(Client, account);
+            var (certified, problem) = await CertifyAsync(Client, account, standing);
 
             if (certified is null)
                 return problem!;
@@ -335,23 +337,30 @@ namespace cloud.charging.open.Smartphone
 
         #endregion
 
-        #region (private) CertifyAsync(Client, Account)
+        #region (private) CertifyAsync(Client, Account, Standing)
 
         /// <summary>
         /// An account key of this phone, made here and never anywhere else, and
-        /// certified by the provider - kept with the account. The provider gets
-        /// a signing request and takes nothing from it but the key, which the
-        /// request proves the phone holds.
+        /// certified by the provider - kept with the account. Of the first
+        /// algorithm the provider lists that the phone makes keys of: the
+        /// composite of ML-DSA-44 and Ed25519 before P-256, and P-256 for a
+        /// provider that lists none. The provider gets a signing request and
+        /// takes nothing from it but the key, which the request proves the
+        /// phone holds.
         /// </summary>
-        private async Task<(ProviderAccount? Account, ProviderResult? Problem)> CertifyAsync(EMSPClient       Client,
-                                                                                            ProviderAccount  Account)
+        private async Task<(ProviderAccount? Account, ProviderResult? Problem)> CertifyAsync(EMSPClient        Client,
+                                                                                            ProviderAccount   Account,
+                                                                                            ProviderStanding  Standing)
         {
 
             var URL = Account.URL;
 
-            using var accountKey  = ChargingTickets.NewKey();
-            var csr               = new CertificateRequest("CN=" + Environment.MachineName, accountKey, HashAlgorithmName.SHA256).CreateSigningRequestPem();
-            var certified         = await Client.AccountKeyAsync(csr, $"Smartphone {Environment.MachineName}");
+            if (Standing.KeyAlgorithm is not COSEAlgorithm algorithm)
+                return (null, new ProviderResult(false, $"The e-mobility provider at {URL} certifies no account key of this phone: {Standing.WhyNoKey}", Upstream: true));
+
+            var accountKey  = SigningKey.New(algorithm);
+            var csr         = accountKey.CertificationRequestPEM("CN=" + Environment.MachineName);
+            var certified   = await Client.AccountKeyAsync(csr, $"Smartphone {Environment.MachineName}");
 
             if (!certified.Success)
                 return (null, new ProviderResult(false, $"The e-mobility provider at {URL} certified no account key of this phone: {certified.Problem}", Upstream: certified.Status == 0));
@@ -366,9 +375,8 @@ namespace cloud.charging.open.Smartphone
             {
 
                 using var certificate  = X509Certificate2.CreateFromPem(certificatePEM);
-                using var ofKey        = certificate.GetECDsaPublicKey();
 
-                if (ofKey is null || !ofKey.ExportSubjectPublicKeyInfo().AsSpan().SequenceEqual(accountKey.ExportSubjectPublicKeyInfo()))
+                if (!accountKey.IsKeyOf(certificate))
                     return (null, new ProviderResult(false, $"The e-mobility provider at {URL} certified another key than the one this phone asked for.", Upstream: true));
 
                 if (!String.Equals(certificateId, Convert.ToHexString(SHA256.HashData(certificate.RawData)), StringComparison.OrdinalIgnoreCase))
@@ -381,7 +389,7 @@ namespace cloud.charging.open.Smartphone
             }
 
             var account = Account with {
-                              AccountKeyPEM          = accountKey.ExportPkcs8PrivateKeyPem(),
+                              AccountKeyPEM          = accountKey.ToPEM(),
                               AccountCertificatePEM  = certificatePEM,
                               AccountCertificateId   = certificateId.ToLowerInvariant()
                           };
@@ -435,10 +443,28 @@ namespace cloud.charging.open.Smartphone
 
                 providerStanding = standing;
 
+                // A provider that put another ticket issuer first - of another
+                // algorithm - signs with it from now on.
+                if (standing.IssuerPEM is String issuerPEM && issuerPEM.ReplaceLineEndings("\n").Trim() != account.IssuerPEM.ReplaceLineEndings("\n").Trim())
+                {
+
+                    var renewed = account with { IssuerPEM = issuerPEM };
+
+                    if (!TryWriteOwnerOnly(ProviderAccountFile, renewed.ToStorageJSON(), out var notKept))
+                        return (standing, $"{account.Party} has another ticket issuer now, which could not be written down: {notKept}");
+
+                    using var issuer = renewed.Issuer();
+
+                    Log.Notice($"{account.Party} has another ticket issuer now: '{issuer.Subject}' ({Convert.ToHexStringLower(SHA256.HashData(issuer.RawData))[..16]}…).", "provider");
+
+                    provider = account = renewed;
+
+                }
+
                 if (standing.IsActive && !account.IsCertified)
                 {
 
-                    var (certified, problem) = await CertifyAsync(client, account);
+                    var (certified, problem) = await CertifyAsync(client, account, standing);
 
                     if (certified is null)
                         return (standing, problem!.Message);
@@ -446,6 +472,27 @@ namespace cloud.charging.open.Smartphone
                     provider = certified;
 
                     Log.Notice($"The account '{account.Username}' at {account.Party} was let in, and this phone's account key is certified there now ({certified.AccountCertificateId![..16]}…).",
+                               "provider");
+
+                }
+
+                // A key of an algorithm the provider no longer accepts signs
+                // nothing it takes: one of an algorithm it does is certified,
+                // and the old one taken back.
+                else if (standing.IsActive && account.IsCertified && account.AccountKey().Algorithm is var held && !standing.Accepts(held))
+                {
+
+                    var (certified, problem) = await CertifyAsync(client, account, standing);
+
+                    if (certified is null)
+                        return (standing, $"{account.Party} no longer accepts the account key of this phone, of {held.Name}, and certified no new one: {problem!.Message}");
+
+                    provider = certified;
+
+                    var revoked = await client.RevokeAccountKeyAsync(account.AccountCertificateId);
+
+                    Log.Notice($"{account.Party} no longer accepts account keys of {held.Name}: this phone's account key is of {certified.AccountKey().Algorithm.Name} now ({certified.AccountCertificateId![..16]}…)" +
+                               (revoked.Success ? ", and the old one is taken back." : $"; the old one could not be taken back: {revoked.Problem}"),
                                "provider");
 
                 }
@@ -624,13 +671,18 @@ namespace cloud.charging.open.Smartphone
             if (heldTo is not null)
                 Log.Info($"The charging ticket for {EVSEId} is held to {heldTo}: the most {account.Party} lets a ticket of the account '{account.Username}' promise.", "provider", "charging");
 
-            using var ticketKey   = ChargingTickets.NewKey();
-            using var accountKey  = account.AccountKey();
+            // Of the first algorithm the provider lists: a key of another one
+            // tells a charge point operator that its app is an old one.
+            if (standing.KeyAlgorithm is not COSEAlgorithm algorithm)
+                return (null, $"{account.Party} issues no charging ticket for {EVSEId}: {standing.WhyNoKey}");
+
+            var       ticketKey   = SigningKey.New(algorithm);
+            var       accountKey  = account.AccountKey();
             using var issuer      = account.Issuer();
 
             var now       = DateTimeOffset.FromUnixTimeSeconds(TimeProvider.GetUtcNow().ToUnixTimeSeconds());
             var id        = RandomNumberGenerator.GetBytes(16);
-            var payload   = ChargingTickets.Payload(id, account.Party, ticketKey, now, now + ChargingTickets.Validity, Limits, conditions);
+            var payload   = ChargingTickets.Payload(id, account.Party, ticketKey, now, now + ChargingTickets.Validity, Limits, conditions, standing.TicketVersion);
             var kid       = Convert.FromHexString(account.AccountCertificateId);
             var request   = ChargingTickets.Request(payload, ticketKey, accountKey, kid);
 
@@ -650,8 +702,8 @@ namespace cloud.charging.open.Smartphone
                                           now,
                                           now + ChargingTickets.Validity,
                                           issued,
-                                          ticketKey.ExportPkcs8PrivateKeyPem(),
-                                          ChargingTickets.Thumbprint(ticketKey),
+                                          ticketKey.ToPEM(),
+                                          ticketKey.Thumbprint,
                                           Convert.ToHexStringLower(SHA256.HashData(issuer.RawData)),
                                           EVSEId,
                                           TimeProvider.GetUtcNow(),
@@ -664,7 +716,7 @@ namespace cloud.charging.open.Smartphone
             if (!TryWriteOwnerOnly(TicketFile(ticket.Id), ticket.ToStorageJSON(), out var error))
                 return (null, $"The charging ticket for {EVSEId} could not be kept, and with it its key: {error}");
 
-            Log.Info($"{account.Party} issued the charging ticket {ticket.Id} for {EVSEId}, good until {ticket.NotAfter:o}{(Limits is not null ? $" and limited to {Limits.InWords}" : "")}{(!conditions.IsEmpty ? $", {conditions.InWords}" : "")}: its key {ticket.KeyThumbprint[..16]}…, " +
+            Log.Info($"{account.Party} issued the charging ticket {ticket.Id} for {EVSEId}, good until {ticket.NotAfter:o}{(Limits is not null ? $" and limited to {Limits.InWords}" : "")}{(!conditions.IsEmpty ? $", {conditions.InWords}" : "")}: its key {ticket.KeyThumbprint[..16]}…, of {algorithm.Name}, " +
                      "signed by the provider's ticket issuer and not by the account.",
                      "provider", "charging");
 
@@ -726,7 +778,7 @@ namespace cloud.charging.open.Smartphone
             if (provider is not ProviderAccount account)
                 return (null, "This phone has no account at an e-mobility provider.");
 
-            using var ticketKey  = Ticket.TicketKey();
+            var       ticketKey  = Ticket.TicketKey();
             using var issuer     = account.Issuer();
 
             var payload   = StartRequests.StartPayload(Ticket.Ticket, EVSEId, TimeProvider.GetUtcNow(), RandomNumberGenerator.GetBytes(16), EffectiveTree, TariffId);
@@ -968,7 +1020,7 @@ namespace cloud.charging.open.Smartphone
                                                                                                                          ProviderCountersignature  Of)
         {
 
-            using var ticketKey  = Ticket.TicketKey();
+            var       ticketKey  = Ticket.TicketKey();
             using var issuer     = Account.Issuer();
 
             var payload  = StartRequests.StopPayload(Ticket.Ticket, Start, TimeProvider.GetUtcNow(), RandomNumberGenerator.GetBytes(16));

@@ -25,6 +25,14 @@ using System.Text;
 
 using Newtonsoft.Json.Linq;
 
+using Org.BouncyCastle.Asn1.X509;
+using Org.BouncyCastle.Crypto;
+using Org.BouncyCastle.Crypto.Operators;
+using Org.BouncyCastle.Crypto.Parameters;
+using Org.BouncyCastle.Math;
+using Org.BouncyCastle.Pkcs;
+using Org.BouncyCastle.X509;
+
 using org.GraphDefined.Vanaheimr.Illias;
 using org.GraphDefined.Vanaheimr.Hermod;
 using org.GraphDefined.Vanaheimr.Hermod.HTTP;
@@ -71,8 +79,13 @@ namespace cloud.charging.open.Smartphone.Tests
         private readonly HTTPServer                                       server;
         private readonly ECDsa                                            accountCAKey  = ECDsa.Create(ECCurve.NamedCurves.nistP256);
         private readonly X509Certificate2                                 accountCA;
-        private readonly ECDsa                                            issuerKey     = ECDsa.Create(ECCurve.NamedCurves.nistP256);
-        private readonly X509Certificate2                                 issuer;
+
+        // A ticket issuer of each algorithm, as the EMSP has: the one of the
+        // first algorithm it lists signs.
+        private readonly SigningKey                                       ecIssuerKey         = SigningKey.New(SigningKey.ES256);
+        private readonly X509Certificate2                                 ecIssuer;
+        private readonly SigningKey                                       compositeIssuerKey  = SigningKey.New(SigningKey.Composite);
+        private readonly X509Certificate2                                 compositeIssuer;
 
         private readonly ConcurrentDictionary<String, String>             passwords     = new();
         private readonly ConcurrentDictionary<String, String>             sessions      = new();
@@ -157,10 +170,35 @@ namespace cloud.charging.open.Smartphone.Tests
             => ticketReads;
 
         /// <summary>
-        /// The certificate of its ticket issuer.
+        /// The signature algorithms it accepts for account keys and ticket keys,
+        /// the first first - its ticket issuer is of the first -, as the EMSP's
+        /// contracts.signatureAlgorithms: the composite of ML-DSA-44 and Ed25519
+        /// alone, as it has it by default. Null, as an EMSP from before version
+        /// 3 of the tickets: it lists none, takes tickets of version 2 alone and
+        /// keys on P-256 alone.
+        /// </summary>
+        public IReadOnlyList<String>? Algorithms  { get; set; } = [ SigningKey.Composite.Name ];
+
+        /// <summary>
+        /// The certificate of its ticket issuer: of the first algorithm it lists.
         /// </summary>
         public X509Certificate2 Issuer
-            => issuer;
+            => CurrentIssuer.Certificate;
+
+        private (SigningKey Key, X509Certificate2 Certificate) CurrentIssuer
+
+            => Algorithms?.FirstOrDefault() == SigningKey.Composite.Name
+                   ? (compositeIssuerKey, compositeIssuer)
+                   : (ecIssuerKey,        ecIssuer);
+
+        /// <summary>
+        /// Whether it accepts keys of the given algorithm.
+        /// </summary>
+        private Boolean Accepts(COSEAlgorithm Algorithm)
+
+            => Algorithms is null
+                   ? Algorithm == SigningKey.ES256
+                   : Algorithms.Contains(Algorithm.Name);
 
         #endregion
 
@@ -175,10 +213,34 @@ namespace cloud.charging.open.Smartphone.Tests
                                   CertificateExtensions = { new X509BasicConstraintsExtension(true, false, 0, true) }
                               }.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddYears(5));
 
-            this.issuer     = new CertificateRequest("CN=Ticket issuer of the test EMSP", issuerKey, HashAlgorithmName.SHA256).
-                                  CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddYears(5));
+            this.ecIssuer         = SelfSigned(ecIssuerKey,        "CN=Ticket issuer of the test EMSP - P-256");
+            this.compositeIssuer  = SelfSigned(compositeIssuerKey, "CN=Ticket issuer of the test EMSP - ML-DSA-44-Ed25519");
 
         }
+
+        /// <summary>
+        /// A certificate of the given key, signed by itself.
+        /// </summary>
+        private static X509Certificate2 SelfSigned(SigningKey Key, String Subject)
+        {
+
+            var generator = new X509V3CertificateGenerator();
+            generator.SetSerialNumber(new BigInteger(1, RandomNumberGenerator.GetBytes(16)));
+            generator.SetIssuerDN    (new X509Name(Subject));
+            generator.SetSubjectDN   (new X509Name(Subject));
+            generator.SetNotBefore   (DateTime.UtcNow.AddDays(-1));
+            generator.SetNotAfter    (DateTime.UtcNow.AddYears(5));
+            generator.SetSubjectPublicKeyInfo(SubjectPublicKeyInfo.GetInstance(Key.SubjectPublicKeyInfo));
+
+            return X509CertificateLoader.LoadCertificate(generator.Generate(SignatureFactoryOf(Key.PrivateKey)).GetEncoded());
+
+        }
+
+        private static ISignatureFactory SignatureFactoryOf(AsymmetricKeyParameter PrivateKey)
+
+            => PrivateKey is CompositeMLDsaPrivateKeyParameters composite
+                   ? new CompositeMLDsaX509.SignatureFactory(composite)
+                   : new Asn1SignatureFactory("SHA256WITHECDSA", PrivateKey);
 
         #endregion
 
@@ -534,7 +596,7 @@ namespace cloud.charging.open.Smartphone.Tests
             var json  = new JObject(
                             new JProperty("party",            Party),
                             new JProperty("maxValidityDays",  30),
-                            new JProperty("issuer",           new JObject(new JProperty("pem", issuer.ExportCertificatePem()))),
+                            new JProperty("issuer",           new JObject(new JProperty("pem", Issuer.ExportCertificatePem()))),
                             new JProperty("tickets",          new JArray(
                                 ticketIds.Where (ticket => ticket.Value == user).
                                           Select(ticket => {
@@ -550,6 +612,10 @@ namespace cloud.charging.open.Smartphone.Tests
                                           })
                             ))
                         );
+
+            // As an EMSP from before version 3, which lists no algorithms.
+            if (Algorithms is not null)
+                json.Add(new JProperty("algorithms", new JArray(Algorithms)));
 
             // As an EMSP from before accounts had a state.
             if (Misbehave != "noAccount")
@@ -580,25 +646,51 @@ namespace cloud.charging.open.Smartphone.Tests
 
             var json = JObject.Parse(Request.HTTPBodyAsUTF8String ?? "{}");
 
-            CertificateRequest csr;
+            Pkcs10CertificationRequest csr;
+            COSEAlgorithm              algorithm;
 
             try
             {
-                csr = CertificateRequest.LoadSigningRequestPem(json.Value<String>("csr") ?? "", HashAlgorithmName.SHA256);
+
+                var pem = json.Value<String>("csr") ?? "";
+                var fields = PemEncoding.Find(pem);
+
+                csr = new Pkcs10CertificationRequest(Convert.FromBase64String(pem[fields.Base64Data].ToString()));
+
+                // Signed by the key it names - by both halves, for the composite.
+                if (CompositeMLDsaX509.TryGetComposite(csr.SignatureAlgorithm, out _))
+                {
+                    if (!CompositeMLDsaX509.TryVerify(csr, out var composite) || composite.Parameters != CompositeMLDsaParameters.MLDsa44Ed25519)
+                        return JSON(Request, HTTPStatusCode.BadRequest, new JObject(new JProperty("error", "The request is not signed by the composite key it names.")));
+                    algorithm = SigningKey.Composite;
+                }
+                else
+                {
+                    if (csr.GetPublicKey() is not ECPublicKeyParameters { Parameters.Curve.FieldSize: 256 } || !csr.Verify())
+                        return JSON(Request, HTTPStatusCode.BadRequest, new JObject(new JProperty("error", "The request is not signed by the key on P-256 it names.")));
+                    algorithm = SigningKey.ES256;
+                }
+
             }
-            catch (CryptographicException e)
+            catch (Exception e) when (e is not OutOfMemoryException)
             {
                 return JSON(Request, HTTPStatusCode.BadRequest, new JObject(new JProperty("error", "No PKCS#10 request: " + e.Message)));
             }
 
-            using var key = csr.PublicKey.GetECDsaPublicKey();
+            if (!Accepts(algorithm))
+                return JSON(Request, HTTPStatusCode.BadRequest, new JObject(new JProperty("error", $"This EMSP certifies no account keys of {algorithm.Name}.")));
 
-            if (key is null || key.KeySize != 256)
-                return JSON(Request, HTTPStatusCode.BadRequest, new JObject(new JProperty("error", "An account key is on P-256.")));
+            var generator    = new X509V3CertificateGenerator();
+            generator.SetSerialNumber(new BigInteger(1, RandomNumberGenerator.GetBytes(16)));
+            generator.SetIssuerDN    (new X509Name(accountCA.Subject));
+            generator.SetSubjectDN   (new X509Name($"CN={user}"));
+            generator.SetNotBefore   (DateTime.UtcNow.AddMinutes(-1));
+            generator.SetNotAfter    (DateTime.UtcNow.AddYears(2));
+            generator.SetSubjectPublicKeyInfo(csr.GetCertificationRequestInfo().SubjectPublicKeyInfo);
+            generator.AddExtension   (X509Extensions.KeyUsage, true, new KeyUsage(KeyUsage.DigitalSignature));
 
-            var certified    = new CertificateRequest(new X500DistinguishedName($"CN={user}"), csr.PublicKey, HashAlgorithmName.SHA256) {
-                                   CertificateExtensions = { new X509KeyUsageExtension(X509KeyUsageFlags.DigitalSignature, true) }
-                               }.Create(accountCA, DateTimeOffset.UtcNow.AddMinutes(-1), DateTimeOffset.UtcNow.AddYears(2), RandomNumberGenerator.GetBytes(16));
+            var certified    = X509CertificateLoader.LoadCertificate(
+                                   generator.Generate(SignatureFactoryOf(SigningKey.FromPKCS8(accountCAKey.ExportPkcs8PrivateKey()).PrivateKey)).GetEncoded());
 
             var id           = Convert.ToHexString(SHA256.HashData(certified.RawData));
 
@@ -658,8 +750,13 @@ namespace cloud.charging.open.Smartphone.Tests
             try
             {
 
-                if (Of(payload, CBORValue.FromText("typ")).AsText() != ChargingTickets.Type || Of(payload, CBORValue.FromText("v")).AsInt64() != 2)
-                    return Refused(Request, "It is no charging ticket of version 2.");
+                var version = Of(payload, CBORValue.FromText("typ")).AsText() == ChargingTickets.Type ? Of(payload, CBORValue.FromText("v")).AsInt64() : 0;
+
+                // Version 3 where it lists algorithms, and version 2 there of a
+                // key on P-256 where it lists ES256; version 2 alone where it
+                // lists none.
+                if (Algorithms is null ? version != 2 : version is not (2 or 3))
+                    return Refused(Request, $"It is no charging ticket of version {(Algorithms is null ? "2" : "3")}.");
 
                 if (Of(payload, CBORValue.FromText("id")).AsBytes().Length != 16)
                     return Refused(Request, "A ticket's id is 16 bytes.");
@@ -732,12 +829,14 @@ namespace cloud.charging.open.Smartphone.Tests
 
                 #endregion
 
-                var key = Of(payload, CBORValue.FromText("key"));
+                if (!TryKeyOf(Of(payload, CBORValue.FromText("key")), out var ticketAlgorithm, out var ticketKey, out var unreadable))
+                    return Refused(Request, unreadable);
 
-                using var ticketKey = ECDsa.Create(new ECParameters {
-                                          Curve  = ECCurve.NamedCurves.nistP256,
-                                          Q      = new ECPoint { X = Of(key, CBORValue.FromInt64(-2)).AsBytes(), Y = Of(key, CBORValue.FromInt64(-3)).AsBytes() }
-                                      });
+                if (version < 3 && ticketAlgorithm != SigningKey.ES256)
+                    return Refused(Request, $"A ticket of version {version} has its key on P-256.");
+
+                if (!Accepts(ticketAlgorithm.Value))
+                    return Refused(Request, $"This EMSP accepts no ticket keys of {ticketAlgorithm.Value.Name}.");
 
                 if (request.Signatures.Count != 2)
                     return Refused(Request, "A ticket comes signed twice.");
@@ -748,7 +847,7 @@ namespace cloud.charging.open.Smartphone.Tests
                 if (own is null || account is null)
                     return Refused(Request, "A ticket comes signed by its key (kid \"ticket\", protected) and by an account key.");
 
-                if (!request.Verify(own, ChargingTickets.PublicKeyOf(ticketKey), out _, ExpectedAlgorithm: COSEAlgorithm.ES256) || own.Signature.Length != 64)
+                if (!request.Verify(own, ticketKey, out _, ExpectedAlgorithm: ticketAlgorithm))
                     return Refused(Request, "The ticket's own signature is not by its key.");
 
                 var kid = account.ProtectedHeader.KeyIdentifier;
@@ -756,11 +855,13 @@ namespace cloud.charging.open.Smartphone.Tests
                 if (kid is not { Length: 32 } || !accountKeys.TryGetValue(Convert.ToHexString(kid), out var accountKey) || accountKey.Owner != user || accountKey.Revoked)
                     return Refused(Request, "The ticket is not signed by a key of yours.");
 
-                using var certified = accountKey.Certificate.GetECDsaPublicKey()!;
+                if (!SigningKey.TryPublicKeyOf(accountKey.Certificate, out var accountAlgorithm, out var certified, out _) || !Accepts(accountAlgorithm.Value))
+                    return Refused(Request, "The account key is of an algorithm this EMSP no longer accepts.");
 
-                if (!request.Verify(account, ChargingTickets.PublicKeyOf(certified), out _, ExpectedAlgorithm: COSEAlgorithm.ES256) || account.Signature.Length != 64)
+                if (!request.Verify(account, certified, out _, ExpectedAlgorithm: accountAlgorithm))
                     return Refused(Request, "The account's signature is not by its key.");
 
+                var (issuerKey, issuer) = CurrentIssuer;
                 var issuerKid  = SHA256.HashData(issuer.RawData);
                 var keep       = Misbehave == "keepAccountSignature" ? new[] { own, account } : new[] { own };
                 var issuePayload = Misbehave == "changePayload"
@@ -770,7 +871,7 @@ namespace cloud.charging.open.Smartphone.Tests
                                        : request.Payload!;
 
                 var issued     = new COSESign(request.ProtectedHeaderBytes, request.UnprotectedHeader, issuePayload, keep, true).
-                                     AddSignature(ChargingTickets.PrivateKeyOf(issuerKey), COSEHeaders.Create(COSEAlgorithm.ES256, issuerKid)).
+                                     AddSignature(issuerKey.PrivateKey, COSEHeaders.Create(issuerKey.Algorithm, issuerKid)).
                                      ToByteArray();
 
                 tickets.Enqueue((user, bytes, issued));
@@ -835,7 +936,6 @@ namespace cloud.charging.open.Smartphone.Tests
                 if (!TryTicketOf(user, Request.ParsedURLParameters.ElementAtOrDefault(0) ?? "", ticket, out var ticketKey, out var refusal))
                     return Refused(Request, refusal);
 
-                using (ticketKey)
                 {
 
                     if (!TryRequestOf(request, StartRequests.StartContentType, StartRequests.StartType, ticket, ticketKey, out var start, out var payload, out refusal))
@@ -904,7 +1004,6 @@ namespace cloud.charging.open.Smartphone.Tests
                 if (!TryTicketOf(user, Request.ParsedURLParameters.ElementAtOrDefault(0) ?? "", ticket, out var ticketKey, out var refusal))
                     return Refused(Request, refusal);
 
-                using (ticketKey)
                 {
 
                     var startDigest = SHA256.HashData(start);
@@ -1027,7 +1126,7 @@ namespace cloud.charging.open.Smartphone.Tests
         private Boolean TryTicketOf(String                                   User,
                                     String                                   Id,
                                     Byte[]                                   Ticket,
-                                    [NotNullWhen(true)]  out ECDsa?          TicketKey,
+                                    [NotNullWhen(true)]  out TicketKeyOf?    TicketKey,
                                     [NotNullWhen(false)] out String?         Refusal)
         {
 
@@ -1039,7 +1138,9 @@ namespace cloud.charging.open.Smartphone.Tests
                 return false;
             }
 
-            if (!ticket.Signatures.Any(signature => ticket.Verify(signature, ChargingTickets.PublicKeyOf(issuerKey), out _, ExpectedAlgorithm: COSEAlgorithm.ES256)))
+            // Signed by any of its ticket issuers, of any algorithm.
+            if (!ticket.Signatures.Any(signature => ticket.Verify(signature, ecIssuerKey.PublicKey,        out _, ExpectedAlgorithm: ecIssuerKey.Algorithm) ||
+                                                    ticket.Verify(signature, compositeIssuerKey.PublicKey, out _, ExpectedAlgorithm: compositeIssuerKey.Algorithm)))
             {
                 Refusal = "The ticket is not signed by this EMSP's ticket issuer.";
                 return false;
@@ -1061,15 +1162,11 @@ namespace cloud.charging.open.Smartphone.Tests
             }
 
             payload.TryGetValue(CBORValue.FromText("key"), out var key);
-            key.TryGetValue(CBORValue.FromInt64(-2), out var x);
-            key.TryGetValue(CBORValue.FromInt64(-3), out var y);
 
-            TicketKey = ECDsa.Create(new ECParameters {
-                            Curve  = ECCurve.NamedCurves.nistP256,
-                            Q      = new ECPoint { X = x.AsBytes(), Y = y.AsBytes() }
-                        });
+            if (!TryKeyOf(key, out var algorithm, out var publicKey, out Refusal))
+                return false;
 
-            Refusal = null;
+            TicketKey = new TicketKeyOf(algorithm.Value, publicKey);
             return true;
 
         }
@@ -1087,7 +1184,7 @@ namespace cloud.charging.open.Smartphone.Tests
                                      String                                    ContentType,
                                      String                                    Type,
                                      Byte[]                                    Ticket,
-                                     ECDsa                                     TicketKey,
+                                     TicketKeyOf                               TicketKey,
                                      [NotNullWhen(true)]  out COSESign?        Request,
                                      out CBORValue                             Payload,
                                      [NotNullWhen(false)] out String?          Refusal)
@@ -1123,7 +1220,7 @@ namespace cloud.charging.open.Smartphone.Tests
             }
 
             if (Request.Signatures.Count != 1 || Request.Signatures[0].ProtectedHeader.KeyIdentifier?.AsSpan().SequenceEqual(ChargingTickets.TicketKeyId) != true ||
-               !Request.Verify(Request.Signatures[0], ChargingTickets.PublicKeyOf(TicketKey), out _, ExpectedAlgorithm: COSEAlgorithm.ES256))
+               !Request.Verify(Request.Signatures[0], TicketKey.Key, out _, ExpectedAlgorithm: TicketKey.Algorithm))
             {
                 Refusal = "The request is not signed by the ticket's key, and by nobody else.";
                 return false;
@@ -1155,27 +1252,29 @@ namespace cloud.charging.open.Smartphone.Tests
         /// reference and the time in its protected header - or as told to
         /// misbehave.
         /// </summary>
-        private Byte[] Countersign(COSESign  Request,
-                                   ECDsa     TicketKey,
-                                   String    Token,
-                                   String    AuthRef)
+        private Byte[] Countersign(COSESign     Request,
+                                   TicketKeyOf  TicketKey,
+                                   String       Token,
+                                   String       AuthRef)
         {
 
+            var (issuerKey, issuer) = CurrentIssuer;
             var issuerKid  = SHA256.HashData(issuer.RawData);
             var now        = DateTimeOffset.UtcNow.ToUnixTimeSeconds() + (Misbehave == "countersignAnHourOff" ? 3600 : 0);
-            var signed     = COSEHeaders.Create(COSEAlgorithm.ES256, issuerKid).
+            var signed     = COSEHeaders.Create(issuerKey.Algorithm, issuerKid).
                                  Set(CBORValue.FromText(StartRequests.TokenLabel),     CBORValue.FromText(Token)).
                                  Set(CBORValue.FromText(StartRequests.AuthRefLabel),   CBORValue.FromText(AuthRef)).
                                  Set(CBORValue.FromText(StartRequests.SignedAtLabel),  CBORValue.FromInt64(now));
 
-            using var otherKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+            var otherIssuer  = SigningKey.New(issuerKey.Algorithm);
+            var otherTicket  = SigningKey.New(TicketKey.Algorithm);
 
             switch (Misbehave)
             {
 
                 case "countersignUnprotected":
-                    return Request.AddSignature(ChargingTickets.PrivateKeyOf(issuerKey),
-                                                COSEHeaders.Create(COSEAlgorithm.ES256, issuerKid).
+                    return Request.AddSignature(issuerKey.PrivateKey,
+                                                COSEHeaders.Create(issuerKey.Algorithm, issuerKid).
                                                     Set(CBORValue.FromText(StartRequests.SignedAtLabel), CBORValue.FromInt64(now)),
                                                 COSEHeaders.Empty.
                                                     Set(CBORValue.FromText(StartRequests.TokenLabel),    CBORValue.FromText(Token)).
@@ -1183,19 +1282,19 @@ namespace cloud.charging.open.Smartphone.Tests
                                    ToByteArray();
 
                 case "countersignWithOtherKey":
-                    return Request.AddSignature(ChargingTickets.PrivateKeyOf(otherKey), signed).ToByteArray();
+                    return Request.AddSignature(otherIssuer.PrivateKey, signed).ToByteArray();
 
                 case "replaceOwnSignature":
                     return COSESign.Sign(Request.Payload!,
-                                         ChargingTickets.PrivateKeyOf(otherKey),
-                                         COSEHeaders.Create(COSEAlgorithm.ES256, ChargingTickets.TicketKeyId),
+                                         otherTicket.PrivateKey,
+                                         COSEHeaders.Create(otherTicket.Algorithm, ChargingTickets.TicketKeyId),
                                          BodyProtectedHeader:  Request.ProtectedHeader,
                                          CanonicalizePayload:  false).
-                                   AddSignature(ChargingTickets.PrivateKeyOf(issuerKey), signed).
+                                   AddSignature(issuerKey.PrivateKey, signed).
                                    ToByteArray();
 
                 default:
-                    return Request.AddSignature(ChargingTickets.PrivateKeyOf(issuerKey), signed).ToByteArray();
+                    return Request.AddSignature(issuerKey.PrivateKey, signed).ToByteArray();
 
             }
 
@@ -1243,11 +1342,72 @@ namespace cloud.charging.open.Smartphone.Tests
         #endregion
 
 
+        #region (private static) TryKeyOf(COSEKey, out Algorithm, out PublicKey, out Refusal)
+
+        /// <summary>
+        /// The public key of a ticket, as its payload writes it: the composite
+        /// { 1: 7, 3: -58, -1: pub }, or on P-256 { 1: 2, -1: 1, -2: x, -3: y } -
+        /// and no private part.
+        /// </summary>
+        private static Boolean TryKeyOf(CBORValue                                        COSEKey,
+                                        [NotNullWhen(true)]  out COSEAlgorithm?          Algorithm,
+                                        [NotNullWhen(true)]  out AsymmetricKeyParameter? PublicKey,
+                                        [NotNullWhen(false)] out String?                 Refusal)
+        {
+
+            Algorithm  = null;
+            PublicKey  = null;
+
+            try
+            {
+
+                CBORValue Of(Int64 Label) => COSEKey.TryGetValue(CBORValue.FromInt64(Label), out var value) ? value : throw new FormatException($"The ticket key says no {Label}.");
+
+                if (COSEKey.TryGetValue(CBORValue.FromInt64(-4), out _))
+                {
+                    Refusal = "The ticket key carries a private part.";
+                    return false;
+                }
+
+                switch (Of(1).AsInt64())
+                {
+
+                    case 7 when Of(3).AsInt64() == SigningKey.Composite.Value:
+                        Algorithm  = SigningKey.Composite;
+                        PublicKey  = CompositeMLDsaPublicKeyParameters.FromEncoding(CompositeMLDsaParameters.MLDsa44Ed25519, Of(-1).AsBytes());
+                        Refusal    = null;
+                        return true;
+
+                    case 2 when Of(-1).AsInt64() == 1:
+                        var curve  = Org.BouncyCastle.Asn1.Sec.SecNamedCurves.GetByOid(Org.BouncyCastle.Asn1.Sec.SecObjectIdentifiers.SecP256r1);
+                        var point  = curve.Curve.CreatePoint(new BigInteger(1, Of(-2).AsBytes()), new BigInteger(1, Of(-3).AsBytes()));
+                        Algorithm  = SigningKey.ES256;
+                        PublicKey  = new ECPublicKeyParameters("EC", point, Org.BouncyCastle.Asn1.Sec.SecObjectIdentifiers.SecP256r1);
+                        Refusal    = null;
+                        return true;
+
+                    default:
+                        Refusal = "The ticket key is neither the composite of ML-DSA-44 and Ed25519 nor on P-256.";
+                        return false;
+
+                }
+
+            }
+            catch (Exception e) when (e is not OutOfMemoryException)
+            {
+                Refusal = "The ticket key cannot be read: " + e.Message;
+                return false;
+            }
+
+        }
+
+        #endregion
+
+
         public async ValueTask DisposeAsync()
         {
             await server.DisposeAsync();
             accountCAKey.Dispose();
-            issuerKey.Dispose();
         }
 
     }
@@ -1257,6 +1417,13 @@ namespace cloud.charging.open.Smartphone.Tests
     /// A start or a stop the test EMSP countersigned: for whom, the request as
     /// it came, as it went, and the token and the reference of its start.
     /// </summary>
+    /// <summary>
+    /// The public key of a ticket and its algorithm.
+    /// </summary>
+    public sealed record TicketKeyOf(COSEAlgorithm           Algorithm,
+                                     AsymmetricKeyParameter  Key);
+
+
     public sealed record StartOrStop(String  Owner,
                                      Byte[]  Request,
                                      Byte[]  Countersigned,

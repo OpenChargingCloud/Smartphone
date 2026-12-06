@@ -406,9 +406,12 @@ export interface ProviderAccount {
     /** The provider's name for itself in a ticket: "DE*GDF". */
     party:         string;
     since:         string;
-    /** Null while the account waits to be let in: the provider certifies no key until then. */
-    accountKey:    { id: string; subject: string; issuer: string; notBefore: string; notAfter: string } | null;
-    ticketIssuer:  { subject: string; fingerprint: string; notAfter: string };
+    /**
+     * Null while the account waits to be let in: the provider certifies no key until then.
+     * Its algorithm: "ML-DSA-44-Ed25519" or "ES256" - null where the phone cannot read it.
+     */
+    accountKey:    { id: string; algorithm?: string | null; subject: string; issuer: string; notBefore: string; notAfter: string } | null;
+    ticketIssuer:  { subject: string; algorithm?: string | null; fingerprint: string; notAfter: string };
 }
 
 /** The most a charging ticket of the account may promise, as its provider says: each where it is set. */
@@ -442,6 +445,11 @@ export interface ProviderStanding {
     message:     string | null;
     limits:      AccountTicketLimits;
     conditions:  TicketConditions;
+    /**
+     * The signature algorithms the provider accepts for keys, the one it prefers
+     * first - null where it lists none, as one from before tickets of version 3.
+     */
+    algorithms?: string[] | null;
     receivedAt:  string;
 }
 

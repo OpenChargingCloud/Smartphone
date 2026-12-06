@@ -184,16 +184,17 @@ namespace cloud.charging.open.Smartphone.Provider
         #region Sign(Payload, ContentType, TicketKey)
 
         /// <summary>
-        /// A request: the payload, signed by the ticket's key, kid "ticket" in
-        /// its protected header, the content type in the body's.
+        /// A request: the payload, signed by the ticket's key with its own
+        /// algorithm, kid "ticket" in its protected header, the content type in
+        /// the body's.
         /// </summary>
-        public static Byte[] Sign(Byte[]  Payload,
-                                  String  ContentType,
-                                  ECDsa   TicketKey)
+        public static Byte[] Sign(Byte[]      Payload,
+                                  String      ContentType,
+                                  SigningKey  TicketKey)
 
             => COSESign.Sign(Payload,
-                             ChargingTickets.PrivateKeyOf(TicketKey),
-                             COSEHeaders.Create(COSEAlgorithm.ES256, ChargingTickets.TicketKeyId),
+                             TicketKey.PrivateKey,
+                             COSEHeaders.Create(TicketKey.Algorithm, ChargingTickets.TicketKeyId),
                              BodyProtectedHeader:  new COSEHeaders((CBORValue.FromInt64(3), CBORValue.FromText(ContentType))),
                              CanonicalizePayload:  false).
                         ToByteArray();
@@ -221,7 +222,7 @@ namespace cloud.charging.open.Smartphone.Provider
         /// <param name="Error">Why it is not.</param>
         public static Boolean TryCheckCountersigned(Byte[]                                                Countersigned,
                                                     Byte[]                                                Sent,
-                                                    ECDsa                                                 TicketKey,
+                                                    SigningKey                                            TicketKey,
                                                     X509Certificate2                                      Issuer,
                                                     DateTimeOffset                                        Now,
                                                     ProviderCountersignature?                             Of,
@@ -250,7 +251,7 @@ namespace cloud.charging.open.Smartphone.Provider
             var own = signed.Signatures.FirstOrDefault(signature => signature.ProtectedHeaderBytes.AsSpan().SequenceEqual(mine.ProtectedHeaderBytes) &&
                                                                     signature.Signature.           AsSpan().SequenceEqual(mine.Signature));
 
-            if (own is null || !signed.Verify(own, ChargingTickets.PublicKeyOf(TicketKey), out _, ExpectedAlgorithm: COSEAlgorithm.ES256))
+            if (own is null || !signed.Verify(own, TicketKey.PublicKey, out _, ExpectedAlgorithm: TicketKey.Algorithm))
             {
                 Error = "The provider sent the request back without this phone's own signature in it as it was made.";
                 return false;
@@ -270,15 +271,13 @@ namespace cloud.charging.open.Smartphone.Provider
                 return false;
             }
 
-            using var issuerKey = Issuer.GetECDsaPublicKey();
-
-            if (issuerKey is null)
+            if (!SigningKey.TryPublicKeyOf(Issuer, out var issuerAlgorithm, out var issuerKey, out var unreadable))
             {
-                Error = "The certificate of the provider's ticket issuer is of no key on P-256.";
+                Error = "The request the provider sent back cannot be checked: " + unreadable;
                 return false;
             }
 
-            if (!signed.Verify(theirs, ChargingTickets.PublicKeyOf(issuerKey), out var verifyError, ExpectedAlgorithm: COSEAlgorithm.ES256))
+            if (!signed.Verify(theirs, issuerKey, out var verifyError, ExpectedAlgorithm: issuerAlgorithm))
             {
                 Error = "The request the provider sent back is not countersigned by its ticket issuer: " + verifyError;
                 return false;

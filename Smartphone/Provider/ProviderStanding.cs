@@ -21,6 +21,8 @@ using System.Globalization;
 
 using Newtonsoft.Json.Linq;
 
+using org.GraphDefined.Vanaheimr.Illias;
+
 #endregion
 
 namespace cloud.charging.open.Smartphone.Provider
@@ -45,12 +47,16 @@ namespace cloud.charging.open.Smartphone.Provider
     /// <param name="Limits">The most a ticket of the account may promise.</param>
     /// <param name="Conditions">Where a ticket of the account has to say it may be used.</param>
     /// <param name="ReceivedAt">When the phone was told.</param>
-    public sealed record ProviderStanding(String               State,
-                                          String?              Reason,
-                                          String?              Message,
-                                          AccountTicketLimits  Limits,
-                                          TicketConditions     Conditions,
-                                          DateTimeOffset       ReceivedAt)
+    /// <param name="Algorithms">The signature algorithms the provider accepts for account keys and ticket keys, the one it prefers first: "ML-DSA-44-Ed25519", "ES256" - or null, where it lists none, as a provider from before version 3 of the tickets, which knows P-256 alone.</param>
+    /// <param name="IssuerPEM">The certificate of its ticket issuer, as it said it this time.</param>
+    public sealed record ProviderStanding(String                  State,
+                                          String?                 Reason,
+                                          String?                 Message,
+                                          AccountTicketLimits     Limits,
+                                          TicketConditions        Conditions,
+                                          DateTimeOffset          ReceivedAt,
+                                          IReadOnlyList<String>?  Algorithms  = null,
+                                          String?                 IssuerPEM   = null)
     {
 
         #region Properties
@@ -74,6 +80,49 @@ namespace cloud.charging.open.Smartphone.Provider
                                      ? "The account waits to be let in by the operator of the e-mobility provider."
                                      : $"The account is {State}{(Reason is not null ? $": {Reason}" : "")}.");
 
+        /// <summary>
+        /// Whether the provider writes tickets of version 3: it lists the
+        /// algorithms it accepts.
+        /// </summary>
+        public Boolean ListsAlgorithms
+            => Algorithms is not null;
+
+        /// <summary>
+        /// The algorithm this phone makes its keys of for this provider: the
+        /// first it lists that the phone makes keys of - P-256, where it lists
+        /// none at all; null, where it lists only others.
+        /// </summary>
+        public COSEAlgorithm? KeyAlgorithm
+            => Algorithms is null
+                   ? SigningKey.ES256
+                   : SigningKey.FirstOf(Algorithms);
+
+        /// <summary>
+        /// The version of the tickets this phone writes for this provider: 3,
+        /// or 2 for a provider from before version 3.
+        /// </summary>
+        public Int32 TicketVersion
+            => ListsAlgorithms ? ChargingTickets.Version : ChargingTickets.LegacyVersion;
+
+        /// <summary>
+        /// Why this phone makes no key for this provider - or null, where it
+        /// makes one.
+        /// </summary>
+        public String? WhyNoKey
+
+            => KeyAlgorithm is null
+                   ? $"The e-mobility provider accepts keys of {String.Join(", ", Algorithms ?? [])} alone, and this phone makes keys of {String.Join(" and ", SigningKey.Supported.Select(algorithm => algorithm.Name))}."
+                   : null;
+
+        /// <summary>
+        /// Whether the provider still accepts keys of the given algorithm.
+        /// </summary>
+        public Boolean Accepts(COSEAlgorithm Algorithm)
+
+            => Algorithms is null
+                   ? Algorithm == SigningKey.ES256
+                   : Algorithms.Contains(Algorithm.Name);
+
         #endregion
 
         #region (static) Of(Tickets, Now)
@@ -86,15 +135,26 @@ namespace cloud.charging.open.Smartphone.Provider
                                           DateTimeOffset  Now)
         {
 
+            // What is no name is passed over; a list with no names lists none.
+            var algorithms  = Tickets?["algorithms"] is JArray listed
+                                  ? listed.Where (algorithm => algorithm.Type == JTokenType.String).
+                                           Select(algorithm => algorithm.Value<String>()!).
+                                           ToArray()
+                                  : null;
+
+            var issuerPEM   = Tickets?["issuer"]?["pem"]?.Value<String>() is { Length: > 0 } pem ? pem : null;
+
             if (Tickets?["account"] is not JObject account)
-                return new ProviderStanding("active", null, null, AccountTicketLimits.None, TicketConditions.None, Now);
+                return new ProviderStanding("active", null, null, AccountTicketLimits.None, TicketConditions.None, Now, algorithms, issuerPEM);
 
             return new ProviderStanding(account.Value<String>("state") is { Length: > 0 } state ? state : "active",
                                         account.Value<String>("reason"),
                                         account.Value<String>("message"),
                                         AccountTicketLimits.Parse(account["limits"]),
                                         TicketConditions.Parse(account["conditions"]),
-                                        Now);
+                                        Now,
+                                        algorithms,
+                                        issuerPEM);
 
         }
 
@@ -112,6 +172,7 @@ namespace cloud.charging.open.Smartphone.Provider
                     new JProperty("message",     WhyNotActive),
                     new JProperty("limits",      Limits.ToJSON()),
                     new JProperty("conditions",  Conditions.ToJSON()),
+                    new JProperty("algorithms",  Algorithms is null ? null : new JArray(Algorithms)),
                     new JProperty("receivedAt",  ReceivedAt.ToString("o")));
 
         #endregion

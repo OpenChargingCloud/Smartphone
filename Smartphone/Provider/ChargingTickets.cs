@@ -35,7 +35,7 @@ namespace cloud.charging.open.Smartphone.Provider
     /// <summary>
     /// A charging ticket as the e-mobility provider issues it (the paper
     /// "Charging Tickets: Charging on an EMSP's Word, Without Saying Who",
-    /// version 0.1, of OpenChargingTechnology/Whitepapers): a COSE_Sign whose
+    /// version 0.2, of OpenChargingTechnology/Whitepapers): a COSE_Sign whose
     /// payload says that whoever holds the ticket's key may charge, between
     /// two moments, within limits, under conditions, on the provider's word -
     /// without saying who that is.
@@ -44,9 +44,9 @@ namespace cloud.charging.open.Smartphone.Provider
     /// <para>
     /// Written and checked with the CBOR and COSE of Styx alone. The payload is
     /// deterministic CBOR (RFC 8949, section 4.2.1); the request is signed
-    /// with ES256 twice - by the ticket's key, kid "ticket", which shows the
-    /// app holds it, and by an account key of the driver, kid the SHA-256 of
-    /// its certificate, which shows whose it is. The provider takes the
+    /// twice, each key with its own algorithm - by the ticket's key, kid
+    /// "ticket", which shows the app holds it, and by an account key of the
+    /// driver, kid the SHA-256 of its certificate, which shows whose it is. The provider takes the
     /// account's signature off and signs as its ticket issuer, so that a charge
     /// point operator sees the ticket's key and the provider's word, and not
     /// the driver.
@@ -55,9 +55,13 @@ namespace cloud.charging.open.Smartphone.Provider
     /// One ticket per start: a ticket used twice links two sessions at the
     /// charge point operator. Good for an hour, and without limits or with
     /// those of a few values the driver chose among (TicketLimits): a ticket
-    /// unlike every other one is a fingerprint of its own. Of version 2,
+    /// unlike every other one is a fingerprint of its own. Of version 3,
     /// with the conditions the provider requires of the account where it
-    /// requires any (TicketConditions), and none of the phone's own.
+    /// requires any (TicketConditions), and none of the phone's own - and its
+    /// key of the first algorithm the provider lists that the phone makes keys
+    /// of (SigningKey), the composite of ML-DSA-44 and Ed25519 before P-256.
+    /// Of version 2, with a key on P-256, for a provider that lists no
+    /// algorithms: one from before version 3.
     /// </para>
     /// </remarks>
     public static class ChargingTickets
@@ -69,11 +73,18 @@ namespace cloud.charging.open.Smartphone.Provider
         public const String   Type          = "ChargingTicket";
 
         /// <summary>
-        /// The version of the payload: 2, with "conditions" where there are
-        /// any. A provider takes version 1 only for a while, if at all, and a
-        /// ticket that has to say conditions not at all.
+        /// The version of the payload: 3, with "conditions" where there are
+        /// any, and a key of any algorithm the provider accepts.
         /// </summary>
-        public const Int32    Version       = 2;
+        public const Int32    Version       = 3;
+
+        /// <summary>
+        /// The version of the payload for a provider from before version 3,
+        /// which lists no algorithms: 2, its key on P-256. A provider takes
+        /// version 1 only for a while, if at all, and a ticket that has to
+        /// say conditions not at all.
+        /// </summary>
+        public const Int32    LegacyVersion = 2;
 
         /// <summary>The content type of the payload, in the body's protected header.</summary>
         public const String   ContentType   = "application/charging-ticket+cbor";
@@ -86,17 +97,6 @@ namespace cloud.charging.open.Smartphone.Provider
 
         #endregion
 
-
-        #region NewKey()
-
-        /// <summary>
-        /// A new key on P-256: of a ticket, or of the account.
-        /// </summary>
-        public static ECDsa NewKey()
-
-            => ECDsa.Create(ECCurve.NamedCurves.nistP256);
-
-        #endregion
 
         #region PrivateKeyOf(Key) / PublicKeyOf(Key)
 
@@ -124,7 +124,7 @@ namespace cloud.charging.open.Smartphone.Provider
         #endregion
 
 
-        #region Payload(Id, EMSP, TicketKey, NotBefore, NotAfter, Limits = null, Conditions = null)
+        #region Payload(Id, EMSP, TicketKey, NotBefore, NotAfter, Limits = null, Conditions = null, Version = 3)
 
         /// <summary>
         /// The payload of a ticket, as deterministic CBOR:
@@ -141,18 +141,27 @@ namespace cloud.charging.open.Smartphone.Provider
         /// <param name="NotAfter">Until when it is good.</param>
         /// <param name="Limits">The limits the driver chose for this start, of the few everybody chooses among.</param>
         /// <param name="Conditions">Where the ticket may be used: what the provider requires of the account.</param>
+        /// <param name="Version">3, or 2 for a provider from before version 3 - then of a key on P-256 alone.</param>
         public static Byte[] Payload(Byte[]             Id,
                                      String             EMSP,
-                                     ECDsa              TicketKey,
+                                     SigningKey         TicketKey,
                                      DateTimeOffset     NotBefore,
                                      DateTimeOffset     NotAfter,
                                      TicketLimits?      Limits      = null,
-                                     TicketConditions?  Conditions  = null)
+                                     TicketConditions?  Conditions  = null,
+                                     Int32              Version     = ChargingTickets.Version)
+        {
 
-            => Payload(Id, EMSP, TicketKey.ExportParameters(false), NotBefore, NotAfter, Limits, Conditions);
+            if (Version < ChargingTickets.Version && TicketKey.Algorithm != SigningKey.ES256)
+                throw new ArgumentException($"A ticket of version {Version} has its key on P-256, not of {TicketKey.Algorithm.Name}.", nameof(TicketKey));
+
+            return Payload(Id, EMSP, TicketKey.COSEKey, Version, NotBefore, NotAfter, Limits, Conditions);
+
+        }
 
         /// <summary>
-        /// The payload of a ticket of the given public key.
+        /// The payload of a ticket of version 2 of the given public key on
+        /// P-256: what the test vectors 1 to 3 of the paper are of.
         /// </summary>
         public static Byte[] Payload(Byte[]             Id,
                                      String             EMSP,
@@ -161,22 +170,39 @@ namespace cloud.charging.open.Smartphone.Provider
                                      DateTimeOffset     NotAfter,
                                      TicketLimits?      Limits      = null,
                                      TicketConditions?  Conditions  = null)
+
+            => Payload(Id,
+                       EMSP,
+                       CBORValue.FromMap([
+                           new (CBORValue.FromInt64( 1), CBORValue.FromInt64(2)),    // kty: EC2
+                           new (CBORValue.FromInt64(-1), CBORValue.FromInt64(1)),    // crv: P-256
+                           new (CBORValue.FromInt64(-2), CBORValue.FromBytes(TicketKey.Q.X!)),
+                           new (CBORValue.FromInt64(-3), CBORValue.FromBytes(TicketKey.Q.Y!))
+                       ]),
+                       LegacyVersion,
+                       NotBefore,
+                       NotAfter,
+                       Limits,
+                       Conditions);
+
+        private static Byte[] Payload(Byte[]             Id,
+                                      String             EMSP,
+                                      CBORValue          Key,
+                                      Int32              Version,
+                                      DateTimeOffset     NotBefore,
+                                      DateTimeOffset     NotAfter,
+                                      TicketLimits?      Limits,
+                                      TicketConditions?  Conditions)
         {
 
-            var key     = TicketKey;
-            var limits  = Limits?.ToCBOR();
+            var limits = Limits?.ToCBOR();
 
             return CBORValue.FromMap([
                        new (CBORValue.FromText("typ"),   CBORValue.FromText(Type)),
                        new (CBORValue.FromText("v"),     CBORValue.FromInt64(Version)),
                        new (CBORValue.FromText("id"),    CBORValue.FromBytes(Id)),
                        new (CBORValue.FromText("emsp"),  CBORValue.FromText(EMSP)),
-                       new (CBORValue.FromText("key"),   CBORValue.FromMap([
-                                                             new (CBORValue.FromInt64( 1), CBORValue.FromInt64(2)),    // kty: EC2
-                                                             new (CBORValue.FromInt64(-1), CBORValue.FromInt64(1)),    // crv: P-256
-                                                             new (CBORValue.FromInt64(-2), CBORValue.FromBytes(key.Q.X!)),
-                                                             new (CBORValue.FromInt64(-3), CBORValue.FromBytes(key.Q.Y!))
-                                                         ])),
+                       new (CBORValue.FromText("key"),   Key),
                        new (CBORValue.FromText("nbf"),   CBORValue.FromInt64(NotBefore.ToUnixTimeSeconds())),
                        new (CBORValue.FromText("exp"),   CBORValue.FromInt64(NotAfter. ToUnixTimeSeconds())),
                        .. (limits is CBORValue given && given.AsMap().Count > 0
@@ -201,18 +227,18 @@ namespace cloud.charging.open.Smartphone.Provider
         /// <param name="TicketKey">The ticket's key.</param>
         /// <param name="AccountKey">An account key of the driver.</param>
         /// <param name="AccountKeyId">The SHA-256 of its account certificate.</param>
-        public static Byte[] Request(Byte[]  Payload,
-                                     ECDsa   TicketKey,
-                                     ECDsa   AccountKey,
-                                     Byte[]  AccountKeyId)
+        public static Byte[] Request(Byte[]      Payload,
+                                     SigningKey  TicketKey,
+                                     SigningKey  AccountKey,
+                                     Byte[]      AccountKeyId)
 
             => COSESign.Sign(Payload,
-                             PrivateKeyOf(TicketKey),
-                             COSEHeaders.Create(COSEAlgorithm.ES256, TicketKeyId),
+                             TicketKey.PrivateKey,
+                             COSEHeaders.Create(TicketKey.Algorithm, TicketKeyId),
                              BodyProtectedHeader:  new COSEHeaders((CBORValue.FromInt64(3), CBORValue.FromText(ContentType))),
                              CanonicalizePayload:  false).
-                        AddSignature(PrivateKeyOf(AccountKey),
-                                     COSEHeaders.Create(COSEAlgorithm.ES256, AccountKeyId)).
+                        AddSignature(AccountKey.PrivateKey,
+                                     COSEHeaders.Create(AccountKey.Algorithm, AccountKeyId)).
                         ToByteArray();
 
         #endregion
@@ -233,7 +259,7 @@ namespace cloud.charging.open.Smartphone.Provider
         /// <param name="Error">Why it is not.</param>
         public static Boolean TryCheckIssued(Byte[]                            Issued,
                                              Byte[]                            Payload,
-                                             ECDsa                             TicketKey,
+                                             SigningKey                        TicketKey,
                                              X509Certificate2                  Issuer,
                                              Byte[]                            AccountKeyId,
                                              [NotNullWhen(false)] out String?  Error)
@@ -259,17 +285,21 @@ namespace cloud.charging.open.Smartphone.Provider
 
             var own = ticket.Signatures.FirstOrDefault(signature => signature.KeyIdentifier?.AsSpan().SequenceEqual(TicketKeyId) == true);
 
-            if (own is null || !ticket.Verify(own, PublicKeyOf(TicketKey), out _, ExpectedAlgorithm: COSEAlgorithm.ES256))
+            if (own is null || !ticket.Verify(own, TicketKey.PublicKey, out _, ExpectedAlgorithm: TicketKey.Algorithm))
             {
                 Error = "The ticket the provider sent back is not signed by its own key.";
                 return false;
             }
 
-            using var issuerKey = Issuer.GetECDsaPublicKey();
+            if (!SigningKey.TryPublicKeyOf(Issuer, out var issuerAlgorithm, out var issuerKey, out var unreadable))
+            {
+                Error = "The ticket the provider sent back cannot be checked: " + unreadable;
+                return false;
+            }
 
-            if (issuerKey is null ||
-               !ticket.Signatures.Where(signature => !ReferenceEquals(signature, own)).
-                                  Any(signature => ticket.Verify(signature, PublicKeyOf(issuerKey), out _, ExpectedAlgorithm: COSEAlgorithm.ES256)))
+            // Of the issuer's own algorithm, which need not be the ticket key's.
+            if (!ticket.Signatures.Where(signature => !ReferenceEquals(signature, own)).
+                                   Any(signature => ticket.Verify(signature, issuerKey, out _, ExpectedAlgorithm: issuerAlgorithm)))
             {
                 Error = "The ticket the provider sent back is not signed by its ticket issuer.";
                 return false;
@@ -279,18 +309,6 @@ namespace cloud.charging.open.Smartphone.Provider
             return true;
 
         }
-
-        #endregion
-
-        #region Thumbprint(Key)
-
-        /// <summary>
-        /// The SHA-256 of a public key's SubjectPublicKeyInfo, as hex: how a
-        /// ticket key is named where its whole is too long.
-        /// </summary>
-        public static String Thumbprint(ECDsa Key)
-
-            => Convert.ToHexStringLower(SHA256.HashData(Key.ExportSubjectPublicKeyInfo()));
 
         #endregion
 

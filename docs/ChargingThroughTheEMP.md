@@ -30,13 +30,24 @@ marked **Open**, and collected under
 
 | Who | Key | What it is trusted for |
 |---|---|---|
-| **The driver's account at the EMP** | an **account key**, P-256, made on the phone, long-lived | "this is me" - to the EMP alone, which certified it |
-| **One start** | a **ticket key**, P-256, made on the phone for this one start and thrown away after it | "I hold this ticket" - to the CPO, as the ticket names the key and the EMP signed the ticket |
-| **The EMP** | its **ticket issuer key** | "this EMP issued this ticket, vouches for this start and pays for it" - to the app and to the CPO |
+| **The driver's account at the EMP** | an **account key**, made on the phone, long-lived | "this is me" - to the EMP alone, which certified it |
+| **One start** | a **ticket key**, made on the phone for this one start and thrown away after it | "I hold this ticket" - to the CPO, as the ticket names the key and the EMP signed the ticket |
+| **The EMP** | its **ticket issuer key**, of the first algorithm it lists | "this EMP issued this ticket, vouches for this start and pays for it" - to the app and to the CPO |
 | **The roaming network operator (RNO)** | its identity keys, by the thumbprints in the trust anchor | what the network says of the station: its EVSEs, tariffs, prices, energy meters and their keys - to the app |
 | **The station's energy meter** | its signing key, attested by the RNO in the station's proof | the signed meter values (OCMF) - to the app, checked with the attested key only |
 
 The account key never reaches the CPO. The ticket key never leaves the phone.
+
+**Of which algorithm.** The EMP lists the signature algorithms it accepts for
+account keys and ticket keys in `algorithms` of `GET /api/v1/tickets`, the one
+it prefers first - by default the composite of ML-DSA-44 and Ed25519 of
+RFC 10073 (`ML-DSA-44-Ed25519`, COSE algorithm -58) alone, and `ES256`
+(P-256) second for as long as its drivers still have keys of it. The phone
+makes its keys of the first it lists that it makes keys of: the composite, or
+P-256. A forger of the composite has to break both ML-DSA, which is believed
+to withstand a quantum computer, and Ed25519, which has been looked at for
+long. An EMP that lists none is one from before version 3 of the tickets: it
+gets keys on P-256 and tickets of version 2.
 
 
 ## How it differs from charging ad hoc
@@ -115,12 +126,16 @@ phone - it is whose money is charged:
    nobody has to type; or signs in with an account the driver made in a
    browser (`POST /ext/auth/login`), its password kept from then on. The
    session handed out is taken anew where the EMP says it is over.
-2. **[App ↔ EMP] An account key.** The phone makes a P-256 key and sends a
-   PKCS#10 signing request (`POST /api/v1/account-keys`); the EMP certifies
-   the key below its account CA. The private key never leaves the phone.
+2. **[App ↔ EMP] An account key.** The phone makes a key of the first
+   algorithm the EMP lists and sends a PKCS#10 signing request, signed by it -
+   by both halves, for the composite (`POST /api/v1/account-keys`); the EMP
+   certifies the key below its account CA. The private key never leaves the
+   phone. Where the EMP no longer lists the algorithm of the key, the phone has
+   a key of one it does certified at the next ask, and the old one taken back.
 3. **[App] The EMP's ticket issuer**, as the EMP names it at the sign-in: the
    certificate whose key the app checks every ticket and every countersignature
-   with.
+   with, by the issuer's own algorithm. Where the EMP names another one later -
+   as it puts another algorithm first -, the phone keeps that one.
 4. **[App]** All of it is kept in `provider/` beside the configuration, a
    directory nobody but the account the phone runs under may read.
    **Forget this account** takes the account key back at the EMP and deletes
@@ -185,16 +200,18 @@ point, with the search above the map, and goes on as in Path A.
 
 Right before the start, **one ticket per start**:
 
-1. **[App]** makes a ticket key for this start alone, and writes the ticket in
-   deterministic CBOR, version 2 of
+1. **[App]** makes a ticket key for this start alone, of the first algorithm
+   the EMP lists, and writes the ticket in deterministic CBOR, version 3 of
    [Charging Tickets](https://github.com/OpenChargingTechnology/Whitepapers/blob/master/ChargingTickets/README.md):
    its id, the EMP, that key, good from now for an hour - the **limits** the
    driver chose for this start, where any: at most so much energy (`kWh`: 10,
    20, 40 or 60) and at most so long (`minutes`: 30, 60, 120 or 240) - and the
    **conditions** the EMP requires of the account, where it requires any.
-2. **[App]** signs it twice, as a COSE_Sign with ES256: by the ticket key
-   (kid `"ticket"`) and by the account key (kid the SHA-256 of its
-   certificate), and sends it (`POST /api/v1/tickets`).
+2. **[App]** signs it twice, as a COSE_Sign, each key with its own algorithm:
+   by the ticket key (kid `"ticket"`) and by the account key (kid the SHA-256
+   of its certificate), and sends it (`POST /api/v1/tickets`). Of the
+   composite, a ticket is some 6.5 KB - too much for one QR code -, of P-256
+   some 500 bytes.
 3. **[EMP]** checks both signatures, takes the account's off, signs with its
    ticket issuer key, and sends the ticket back.
 4. **[App]** checks what comes back: the payload as it was written, both

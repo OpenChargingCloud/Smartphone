@@ -45,7 +45,7 @@ namespace cloud.charging.open.Smartphone.Provider
     /// <param name="Password">Its password: one the phone made, or the driver's.</param>
     /// <param name="Party">The provider's name for itself in a ticket: "DE*GDF".</param>
     /// <param name="IssuerPEM">The certificate of the provider's ticket issuer, as the phone was given it when it signed in.</param>
-    /// <param name="AccountKeyPEM">The phone's account key, PKCS#8 - null while the account waits to be let in, as the provider certifies no key until then.</param>
+    /// <param name="AccountKeyPEM">The phone's account key, PKCS#8, of the composite of ML-DSA-44 and Ed25519 or on P-256 - null while the account waits to be let in, as the provider certifies no key until then.</param>
     /// <param name="AccountCertificatePEM">Its certificate, by the provider's account CA - null while there is no key.</param>
     /// <param name="AccountCertificateId">The SHA-256 of that certificate, hex: the kid of the account's signature - null while there is no key.</param>
     /// <param name="Since">When the phone signed up or in.</param>
@@ -78,14 +78,12 @@ namespace cloud.charging.open.Smartphone.Provider
         #region AccountKey() / Issuer() / AccountCertificate()
 
         /// <summary>
-        /// The phone's account key.
+        /// The phone's account key: the composite of ML-DSA-44 and Ed25519, or
+        /// - made for a provider that listed nothing else - on P-256.
         /// </summary>
-        public ECDsa AccountKey()
-        {
-            var key = ECDsa.Create();
-            key.ImportFromPem(AccountKeyPEM ?? throw new InvalidOperationException("The account has no account key yet."));
-            return key;
-        }
+        public SigningKey AccountKey()
+
+            => SigningKey.FromPEM(AccountKeyPEM ?? throw new InvalidOperationException("The account has no account key yet."));
 
         /// <summary>
         /// The certificate of the provider's ticket issuer.
@@ -177,11 +175,10 @@ namespace cloud.charging.open.Smartphone.Provider
 
                 // What is kept has to be what it says: a key the certificate is
                 // of, and certificates that can be read.
-                using var key          = Account.AccountKey();
+                var       key          = Account.AccountKey();
                 using var certificate  = Account.AccountCertificate();
-                using var certified    = certificate.GetECDsaPublicKey() ?? throw new FormatException("the account certificate is of no key on P-256.");
 
-                if (!certified.ExportSubjectPublicKeyInfo().AsSpan().SequenceEqual(key.ExportSubjectPublicKeyInfo()))
+                if (!key.IsKeyOf(certificate))
                     throw new FormatException("the account certificate is not of the account key kept with it.");
 
                 Error = null;
@@ -220,6 +217,7 @@ namespace cloud.charging.open.Smartphone.Provider
                        new JProperty("since",        Since.ToString("o")),
                        new JProperty("accountKey",   certificate is null ? null : new JObject(
                            new JProperty("id",         AccountCertificateId),
+                           new JProperty("algorithm",  AlgorithmOf(certificate)),
                            new JProperty("subject",    certificate.Subject),
                            new JProperty("issuer",     certificate.Issuer),
                            new JProperty("notBefore",  new DateTimeOffset(certificate.NotBefore.ToUniversalTime(), TimeSpan.Zero).ToString("o")),
@@ -227,12 +225,23 @@ namespace cloud.charging.open.Smartphone.Provider
                        )),
                        new JProperty("ticketIssuer", new JObject(
                            new JProperty("subject",      issuer.Subject),
+                           new JProperty("algorithm",    AlgorithmOf(issuer)),
                            new JProperty("fingerprint",  Convert.ToHexStringLower(SHA256.HashData(issuer.RawData))),
                            new JProperty("notAfter",     new DateTimeOffset(issuer.NotAfter.ToUniversalTime(), TimeSpan.Zero).ToString("o"))
                        ))
                    );
 
         }
+
+        #endregion
+
+        #region (private static) AlgorithmOf(Certificate)
+
+        private static String? AlgorithmOf(X509Certificate2 Certificate)
+
+            => SigningKey.TryPublicKeyOf(Certificate, out var algorithm, out _, out _)
+                   ? algorithm.Value.Name
+                   : null;
 
         #endregion
 
@@ -250,7 +259,7 @@ namespace cloud.charging.open.Smartphone.Provider
     /// <param name="NotBefore">From when it is good.</param>
     /// <param name="NotAfter">Until when it is good.</param>
     /// <param name="Ticket">The ticket, the COSE_Sign signed by its key and by the provider.</param>
-    /// <param name="TicketKeyPEM">Its key, PKCS#8.</param>
+    /// <param name="TicketKeyPEM">Its key, PKCS#8, of the composite of ML-DSA-44 and Ed25519 or on P-256.</param>
     /// <param name="KeyThumbprint">The SHA-256 of the SubjectPublicKeyInfo of its key, hex.</param>
     /// <param name="IssuerFingerprint">The SHA-256 of the certificate of the provider's ticket issuer, hex.</param>
     /// <param name="EVSEId">The EVSE it was asked for.</param>
@@ -280,14 +289,11 @@ namespace cloud.charging.open.Smartphone.Provider
             => new (Id, Party, NotBefore, NotAfter, KeyThumbprint, IssuerFingerprint, Limits);
 
         /// <summary>
-        /// Its key.
+        /// Its key, of the algorithm it was made of.
         /// </summary>
-        public ECDsa TicketKey()
-        {
-            var key = ECDsa.Create();
-            key.ImportFromPem(TicketKeyPEM);
-            return key;
-        }
+        public SigningKey TicketKey()
+
+            => SigningKey.FromPEM(TicketKeyPEM);
 
         public JObject ToStorageJSON()
         {
@@ -350,9 +356,7 @@ namespace cloud.charging.open.Smartphone.Provider
                                           TicketLimits.TryParseStorage(JSON["limits"]));
 
                 // A key that is the ticket's, or none: it is what proves it.
-                using var key = Ticket.TicketKey();
-
-                if (ChargingTickets.Thumbprint(key) != Ticket.KeyThumbprint)
+                if (Ticket.TicketKey().Thumbprint != Ticket.KeyThumbprint)
                     throw new FormatException("its key is not the one of the ticket.");
 
                 Error = null;

@@ -28,7 +28,7 @@ const phone1: ProviderSettings = {
         madeUp:        true,
         party:         'DE*GDF',
         since:         '2026-10-28T12:00:00Z',
-        accountKey:    { id: 'a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90', subject: 'CN=phone1', issuer: 'CN=Account CA',
+        accountKey:    { id: 'a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90', algorithm: 'ML-DSA-44-Ed25519', subject: 'CN=phone1', issuer: 'CN=Account CA',
                          notBefore: '2026-10-28T11:59:00Z', notAfter: '2028-10-28T11:59:00Z' },
         ticketIssuer:  { subject: 'CN=Ticket issuer', fingerprint: '0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0', notAfter: '2031-10-28T00:00:00Z' }
     },
@@ -101,6 +101,7 @@ describe('the e-mobility provider', () => {
         assert.match(text, /good for\s+60 minutes/);
         assert.match(text, /25 kWh at the most, 2 open at once at the most/);
         assert.match(text, /AC alone, in DE, AT/);
+        assert.equal(root.querySelector('#provider-key-algorithm')?.textContent, 'ML-DSA-44-Ed25519', 'the algorithm of the account key is not shown');
         assert.equal(root.querySelector('#provider-unknown-conditions'), null, 'conditions this phone knows were said to be unknown');
         assert.equal(root.querySelector('#provider-standing'), null, 'an account that is let in has nothing to be told');
         assert.match(root.querySelector('#provider-note')!.textContent!, /has the account 'phone1'/);

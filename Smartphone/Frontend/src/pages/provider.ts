@@ -159,6 +159,7 @@ export const providerPage: Page = {
                     ${account.accountKey !== null ? html`
                         <div class="kv-list">
                             ${kv('Certificate',   html`<span class="commit">${account.accountKey.id}</span>`)}
+                            ${account.accountKey.algorithm ? kv('Algorithm', html`<span id="provider-key-algorithm">${account.accountKey.algorithm}</span>`) : nothing}
                             ${kv('Subject',       account.accountKey.subject)}
                             ${kv('Certified by',  account.accountKey.issuer)}
                             ${kv('Valid until',   dayAndTime(account.accountKey.notAfter))}
@@ -181,6 +182,7 @@ export const providerPage: Page = {
 
                     <div class="kv-list">
                         ${kv('Issuer',        account.ticketIssuer.subject)}
+                        ${account.ticketIssuer.algorithm ? kv('Algorithm', account.ticketIssuer.algorithm) : nothing}
                         ${kv('Fingerprint',   html`<span class="commit">${account.ticketIssuer.fingerprint}</span>`)}
                         ${kv('Valid until',   dayAndTime(account.ticketIssuer.notAfter))}
                     </div>

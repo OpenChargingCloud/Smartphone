@@ -267,9 +267,7 @@ namespace cloud.charging.open.Smartphone.Tests
             var keyId    = seen["account"]!["accountKey"]!["id"]!.Value<String>()!;
             var key      = emsp.AccountKeys[keyId.ToUpperInvariant()];
 
-            using var ofKey  = key.Certificate.GetECDsaPublicKey()!;
-            using var kept1  = ECDsa.Create();
-            kept1.ImportFromPem(kept["accountKey"]!.Value<String>());
+            var kept1 = SigningKey.FromPEM(kept["accountKey"]!.Value<String>()!);
 
             using (Assert.EnterMultipleScope())
             {
@@ -284,7 +282,8 @@ namespace cloud.charging.open.Smartphone.Tests
 
                 Assert.That(key.Owner,                                             Is.EqualTo("phone1"));
                 Assert.That(kept["password"]!.Value<String>()!.Length,             Is.GreaterThanOrEqualTo(32), "a password made up, and of a length nobody guesses");
-                Assert.That(ofKey.ExportSubjectPublicKeyInfo(),                    Is.EqualTo(kept1.ExportSubjectPublicKeyInfo()), "the provider certified another key than the phone keeps");
+                Assert.That(kept1.IsKeyOf(key.Certificate),                        Is.True, "the provider certified another key than the phone keeps");
+                Assert.That(kept1.Algorithm,                                       Is.EqualTo(SigningKey.Composite), "the account key is of the first algorithm the provider lists");
 
             }
 
@@ -1099,7 +1098,7 @@ namespace cloud.charging.open.Smartphone.Tests
 
         /// <summary>
         /// A provider that requires conditions of the tickets of the account:
-        /// the ticket is of version 2 and says them as the provider said them -
+        /// the ticket is of version 3 and says them as the provider said them -
         /// no narrower, and nothing added -, and the page shows them.
         /// </summary>
         [Test]
@@ -1126,7 +1125,7 @@ namespace cloud.charging.open.Smartphone.Tests
 
             using (Assert.EnterMultipleScope())
             {
-                Assert.That(Of(payload, "v").AsInt64(),                                                    Is.EqualTo(2));
+                Assert.That(Of(payload, "v").AsInt64(),                                                    Is.EqualTo(3));
                 Assert.That(Of(conditions, "current").AsText(),                                            Is.EqualTo("AC"));
                 Assert.That(Of(conditions, "countries").AsArray().Select(entry => entry.AsText()),         Is.EqualTo(new[] { "DE", "AT" }));
                 Assert.That(Of(conditions, "evses").AsArray().Select(entry => entry.AsText()),             Is.EqualTo(new[] { point.EVSE.EVSEId }));
@@ -1166,6 +1165,207 @@ namespace cloud.charging.open.Smartphone.Tests
                 Assert.That(status,                                 Is.EqualTo(HttpStatusCode.BadGateway), refused.ToString());
                 Assert.That(refused["error"]?.Value<String>(),      Does.Contain("DE*ZZZ*E9*9").And.Contain(point.EVSE.EVSEId));
                 Assert.That(emsp.Tickets,                           Is.Empty, "a ticket was asked for that is good for nothing here");
+            }
+
+        }
+
+        #endregion
+
+        #region TicketsAreOfTheFirstAlgorithmTheProviderLists()
+
+        /// <summary>
+        /// A provider that lists the composite of ML-DSA-44 and Ed25519 first,
+        /// as the EMSP does by default: the account key and the ticket key are
+        /// of it, the ticket of version 3 with the key { 1: 7, 3: -58, -1: … },
+        /// signed by the ticket's key and back signed by the provider's ticket
+        /// issuer of the composite - and the start countersigned by it.
+        /// </summary>
+        [Test]
+        public async Task TicketsAreOfTheFirstAlgorithmTheProviderLists()
+        {
+
+            var (admin, driver) = await WithAnAccount();
+
+            using var _admin = admin;
+            using var _driver = driver;
+
+            var point = FreePoints().First();
+
+            var (status, started) = await Send(driver, HttpMethod.Post, "api/v1/charging/sessions", new { locationId = point.Location.Id, evseUid = point.EVSE.Uid });
+
+            Assert.That(status, Is.EqualTo(HttpStatusCode.Created), started.ToString());
+
+            var issued   = COSESign.Parse(emsp!.Tickets[^1].Issued);
+            var payload  = PayloadOf(emsp.Tickets[^1].Issued);
+            var key      = Of(payload, "key");
+            var kept     = KeptTicket(started["ticket"]!["id"]!.Value<String>()!);
+
+            (_, var seen) = await Send(driver, HttpMethod.Get, "api/v1/provider");
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(Of(payload, "v").AsInt64(),                                                  Is.EqualTo(3));
+                Assert.That(key.TryGetValue(CBORValue.FromInt64(1), out var kty) ? kty.AsInt64() : 0,    Is.EqualTo(7),   "kty AKP");
+                Assert.That(key.TryGetValue(CBORValue.FromInt64(3), out var alg) ? alg.AsInt64() : 0,    Is.EqualTo(-58), "the composite of ML-DSA-44 and Ed25519");
+                Assert.That(key.TryGetValue(CBORValue.FromInt64(-1), out var pub) ? pub.AsBytes().Length : 0, Is.EqualTo(1344));
+                Assert.That(issued.Signatures.Select(signature => signature.ProtectedHeader.Algorithm?.Value), Is.All.EqualTo(-58), "the ticket key's and the issuer's signature, of the composite");
+                Assert.That(SigningKey.FromPEM(kept["ticketKey"]!.Value<String>()!).Algorithm,           Is.EqualTo(SigningKey.Composite), "the ticket key is kept as it was made");
+                Assert.That(emsp.Starts,                                                                 Has.Count.EqualTo(1), "started, and countersigned by the issuer of the composite");
+                Assert.That(seen["account"]!["accountKey"]!["algorithm"]!.Value<String>(),               Is.EqualTo("ML-DSA-44-Ed25519"));
+                Assert.That(seen["account"]!["ticketIssuer"]!["algorithm"]!.Value<String>(),             Is.EqualTo("ML-DSA-44-Ed25519"));
+                Assert.That(seen["standing"]!["algorithms"]!.Values<String>(),                           Is.EqualTo(new[] { "ML-DSA-44-Ed25519" }));
+            }
+
+        }
+
+        #endregion
+
+        #region AProviderThatListsES256AloneGetsTicketsOfVersion3OnP256()
+
+        /// <summary>
+        /// A provider that lists ES256 alone: keys on P-256, and the ticket of
+        /// version 3 all the same, as everything writes from now on.
+        /// </summary>
+        [Test]
+        public async Task AProviderThatListsES256AloneGetsTicketsOfVersion3OnP256()
+        {
+
+            emsp!.Algorithms = [ "ES256" ];
+
+            var (admin, driver) = await WithAnAccount();
+
+            using var _admin = admin;
+            using var _driver = driver;
+
+            var point = FreePoints().First();
+
+            var (status, started) = await Send(driver, HttpMethod.Post, "api/v1/charging/sessions", new { locationId = point.Location.Id, evseUid = point.EVSE.Uid });
+
+            Assert.That(status, Is.EqualTo(HttpStatusCode.Created), started.ToString());
+
+            var payload  = PayloadOf(emsp.Tickets[^1].Issued);
+            var key      = Of(payload, "key");
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(Of(payload, "v").AsInt64(),                                                  Is.EqualTo(3));
+                Assert.That(key.TryGetValue(CBORValue.FromInt64(1), out var kty) ? kty.AsInt64() : 0,    Is.EqualTo(2), "kty EC2");
+                Assert.That(SigningKey.FromPEM(JObject.Parse(File.ReadAllText(AccountFile))["accountKey"]!.Value<String>()!).Algorithm, Is.EqualTo(SigningKey.ES256));
+            }
+
+        }
+
+        #endregion
+
+        #region AProviderFromBeforeVersion3GetsTicketsOfVersion2()
+
+        /// <summary>
+        /// A provider that lists no algorithms, as one from before version 3:
+        /// keys on P-256, and tickets of version 2, which it takes alone.
+        /// </summary>
+        [Test]
+        public async Task AProviderFromBeforeVersion3GetsTicketsOfVersion2()
+        {
+
+            emsp!.Algorithms = null;
+
+            var (admin, driver) = await WithAnAccount();
+
+            using var _admin = admin;
+            using var _driver = driver;
+
+            var point = FreePoints().First();
+
+            var (status, started) = await Send(driver, HttpMethod.Post, "api/v1/charging/sessions", new { locationId = point.Location.Id, evseUid = point.EVSE.Uid });
+
+            Assert.That(status, Is.EqualTo(HttpStatusCode.Created), started.ToString());
+
+            var payload  = PayloadOf(emsp.Tickets[^1].Issued);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(Of(payload, "v").AsInt64(),                                                                Is.EqualTo(2));
+                Assert.That(Of(payload, "key").TryGetValue(CBORValue.FromInt64(1), out var kty) ? kty.AsInt64() : 0,   Is.EqualTo(2), "kty EC2");
+                Assert.That(emsp.Starts,                                                                               Has.Count.EqualTo(1));
+            }
+
+        }
+
+        #endregion
+
+        #region AProviderThatNoLongerAcceptsTheAccountKeyCertifiesANewOne()
+
+        /// <summary>
+        /// A provider that put the composite first and no longer lists ES256:
+        /// the account key on P-256 the phone had signs nothing it takes. The
+        /// next start finds its new ticket issuer, has an account key of the
+        /// composite certified and the old one taken back - and its ticket is
+        /// of the composite, signed by the new issuer.
+        /// </summary>
+        [Test]
+        public async Task AProviderThatNoLongerAcceptsTheAccountKeyCertifiesANewOne()
+        {
+
+            emsp!.Algorithms = [ "ES256" ];
+
+            var (admin, driver) = await WithAnAccount();
+
+            using var _admin = admin;
+            using var _driver = driver;
+
+            var oldKeyId = emsp.AccountKeys.Single().Key;
+
+            emsp.Algorithms = [ "ML-DSA-44-Ed25519" ];
+
+            var point = FreePoints().First();
+
+            var (status, started) = await Send(driver, HttpMethod.Post, "api/v1/charging/sessions", new { locationId = point.Location.Id, evseUid = point.EVSE.Uid });
+
+            Assert.That(status, Is.EqualTo(HttpStatusCode.Created), started.ToString());
+
+            var account  = JObject.Parse(File.ReadAllText(AccountFile));
+            var issued   = COSESign.Parse(emsp.Tickets[^1].Issued);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(emsp.AccountKeys[oldKeyId].Revoked,                                       Is.True,  "the account key on P-256 is taken back");
+                Assert.That(emsp.AccountKeys.Values.Count(key => !key.Revoked),                       Is.EqualTo(1));
+                Assert.That(SigningKey.FromPEM(account["accountKey"]!.Value<String>()!).Algorithm,     Is.EqualTo(SigningKey.Composite), "the new account key is of the composite");
+                Assert.That(account["issuer"]!.Value<String>()!.Trim(),                               Is.EqualTo(emsp.Issuer.ExportCertificatePem().Trim()), "the new ticket issuer is kept");
+                Assert.That(issued.Signatures.Select(signature => signature.ProtectedHeader.Algorithm?.Value), Is.All.EqualTo(-58));
+                Assert.That(started["ticket"]!["issuerFingerprint"]!.Value<String>(),                 Is.EqualTo(Convert.ToHexStringLower(SHA256.HashData(emsp.Issuer.RawData))));
+            }
+
+        }
+
+        #endregion
+
+        #region NoTicketIsAskedForOfAnAlgorithmThePhoneDoesNotMake()
+
+        /// <summary>
+        /// A provider that lists only algorithms this phone makes no keys of:
+        /// no ticket is asked for, and the driver is told why.
+        /// </summary>
+        [Test]
+        public async Task NoTicketIsAskedForOfAnAlgorithmThePhoneDoesNotMake()
+        {
+
+            var (admin, driver) = await WithAnAccount();
+
+            using var _admin = admin;
+            using var _driver = driver;
+
+            emsp!.Algorithms = [ "ML-DSA-65" ];
+
+            var point = FreePoints().First();
+
+            var (status, refused) = await Send(driver, HttpMethod.Post, "api/v1/charging/sessions", new { locationId = point.Location.Id, evseUid = point.EVSE.Uid });
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(status,                             Is.Not.EqualTo(HttpStatusCode.Created), refused.ToString());
+                Assert.That(refused["error"]?.Value<String>(),  Does.Contain("ML-DSA-65"));
+                Assert.That(emsp.Tickets,                       Is.Empty);
             }
 
         }
