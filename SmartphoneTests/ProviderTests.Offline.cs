@@ -311,7 +311,8 @@ namespace cloud.charging.open.Smartphone.Tests
 
             using (Assert.EnterMultipleScope())
             {
-                Assert.That(stopped.Answer?.Started,                  Is.True, stopped.Answer?.InWords);
+                Assert.That(stopped.Answer?.Stopped,                  Is.True, stopped.Answer?.InWords);
+                Assert.That(stopped.Answer?.Success,                  Is.True);
                 Assert.That(station.Stopped,                          Does.Contain(shown.Id));
                 Assert.That(Of(stop, "typ").AsText(),                 Is.EqualTo("StopRequest"));
                 Assert.That(Of(stop, "v").AsInt64(),                  Is.EqualTo(2));
@@ -323,6 +324,40 @@ namespace cloud.charging.open.Smartphone.Tests
             (_, notStopped) = await smartphone.StopAtStationAsync(station, shown.Id, [ station.Root ]);
 
             Assert.That(notStopped, Does.Contain("stopped already"));
+
+        }
+
+        #endregion
+
+        #region AChargeOverAlreadyIsStoppedAllTheSame()
+
+        /// <summary>
+        /// A stop of a charge that ended by itself - unplugged, its limit
+        /// reached - is answered "NotCharging": stopped, not refused.
+        /// </summary>
+        [Test]
+        public async Task AChargeOverAlreadyIsStoppedAllTheSame()
+        {
+
+            var (_, station) = await WithOfflineTickets();
+
+            var (started, error) = await smartphone!.StartAtStationAsync(station, "DE*GEF*E2*1", [ station.Root ]);
+
+            Assert.That(started?.Answer?.Started, Is.True, error);
+
+            station.End(started!.Ticket.Id);
+
+            var (stopped, notStopped) = await smartphone.StopAtStationAsync(station, started.Ticket.Id, [ station.Root ]);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(notStopped,                           Is.Null);
+                Assert.That(stopped?.Answer?.Success,             Is.False);
+                Assert.That(stopped?.Answer?.Reason,              Is.EqualTo(StationAnswer.NotCharging));
+                Assert.That(stopped?.Answer?.Stopped,             Is.True, "a charge over already is not stopped");
+                Assert.That(stopped?.Answer?.InWords,             Does.Contain("over already"));
+                Assert.That(station.Stopped,                      Is.Empty);
+            }
 
         }
 
@@ -543,15 +578,17 @@ namespace cloud.charging.open.Smartphone.Tests
                             new (CBORValue.FromText("reason"),  CBORValue.FromText("TooHot"))
                         ]).ToByteArray();
 
-            Assert.That(StationAnswer.TryParse(bytes, out var answer, out var error), Is.True, error);
+            Assert.That(StationAnswer.TryParse(bytes, StationTransfer.Start, out var answer, out var error), Is.True, error);
 
             using (Assert.EnterMultipleScope())
             {
                 Assert.That(answer!.Started,  Is.False);
                 Assert.That(answer.Reason,    Is.EqualTo("TooHot"));
                 Assert.That(answer.InWords,   Does.Contain("\"TooHot\""));
-                Assert.That(StationAnswer.TryParse([ 0xA0 ], out _, out error), Is.False);
+                Assert.That(StationAnswer.TryParse([ 0xA0 ], StationTransfer.Start, out _, out error), Is.False);
                 Assert.That(error,            Does.Contain("whether it started"));
+                Assert.That(StationAnswer.TryParse(bytes, StationTransfer.Stop, out _, out error), Is.False, "an answer to a start taken for one to a stop");
+                Assert.That(error,            Does.Contain("whether it stopped"));
             }
 
         }

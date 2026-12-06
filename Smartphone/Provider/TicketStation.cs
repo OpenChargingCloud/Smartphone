@@ -263,18 +263,26 @@ namespace cloud.charging.open.Smartphone.Provider
 
     /// <summary>
     /// What a station answers a ticket and a request with (Charging Tickets
-    /// 0.4, §10.7): it started, or why not. Not signed: what the holder has
-    /// afterwards is the meter's signed start value.
+    /// 0.4, §10.7): { "started": true } or { "started": false, "reason" } to a
+    /// start, { "stopped": true } or { "stopped": false, "reason" } to a stop.
+    /// Not signed: what the holder has afterwards is the meter's signed value.
     /// </summary>
-    /// <param name="Started">Whether it started - or, for a stop, stopped.</param>
-    /// <param name="Reason">Why not: one of <see cref="Reasons"/>.</param>
+    /// <param name="Success">Whether it started - or, to a stop, stopped.</param>
+    /// <param name="Reason">Why not: one of <see cref="Reasons"/>, or as the station said it.</param>
     /// <param name="Text">What the station said beside "Unknown".</param>
-    public sealed record StationAnswer(Boolean  Started,
+    /// <param name="Kind">What it answers: <see cref="StationTransfer.Start"/> or <see cref="StationTransfer.Stop"/>.</param>
+    public sealed record StationAnswer(Boolean  Success,
                                        String?  Reason  = null,
-                                       String?  Text    = null)
+                                       String?  Text    = null,
+                                       String   Kind    = StationTransfer.Start)
     {
 
         #region Reasons
+
+        /// <summary>
+        /// A stop of a charge that is over already: done, not refused.
+        /// </summary>
+        public const String NotCharging = "NotCharging";
 
         /// <summary>
         /// The reasons a station refuses with, and what each means to the
@@ -289,36 +297,72 @@ namespace cloud.charging.open.Smartphone.Provider
             [ "AlreadyUsed"     ] = "The ticket was started on before: one ticket, one charge.",
             [ "NoLimits"        ] = "The ticket names no limit of energy or time, and a station offline starts none without.",
             [ "ConditionNotMet" ] = "The ticket's conditions do not hold at this EVSE.",
-            [ "BadStartRequest" ] = "The request does not name this ticket or one of the station's EVSEs.",
+            [ "BadStartRequest" ] = "The request does not name this ticket, a charge on it, or one of the station's EVSEs.",
             [ "BadChallenge"    ] = "The request does not name the challenge the station just gave: ask again.",
+            [ NotCharging       ] = "The charge on this ticket was over already.",
             [ "Unknown"         ] = "The station refused, and did not say why."
         };
+
+        #endregion
+
+        #region Properties
+
+        /// <summary>
+        /// Whether it answers a stop.
+        /// </summary>
+        public Boolean IsStop
+            => Kind == StationTransfer.Stop;
+
+        /// <summary>
+        /// Whether it started on the ticket.
+        /// </summary>
+        public Boolean Started
+            => !IsStop && Success;
+
+        /// <summary>
+        /// Whether the charge is stopped now: by this stop, or before it, as
+        /// "NotCharging" says.
+        /// </summary>
+        public Boolean Stopped
+            => IsStop && (Success || Reason == NotCharging);
+
+        /// <summary>
+        /// The key of its map that says whether: "started" or "stopped".
+        /// </summary>
+        public String Key
+            => KeyOf(Kind);
+
+        private static String KeyOf(String Kind)
+            => Kind == StationTransfer.Stop ? "stopped" : "started";
 
         #endregion
 
         #region InWords
 
         /// <summary>
-        /// Why it did not start, for the driver.
+        /// What came of it, for the driver.
         /// </summary>
         public String InWords
 
-            => Started
-                   ? "Started."
+            => Success
+                   ? IsStop ? "Stopped." : "Started."
                    : Reason is String reason && Reasons.TryGetValue(reason, out var meaning)
                          ? reason == "Unknown" && Text is not null ? $"The station refused: {Text}" : meaning
                          : $"The station refused, for a reason this phone does not know: \"{Reason ?? Text}\".";
 
         #endregion
 
-        #region (static) TryParse(Bytes, out Answer, out Error)
+        #region (static) TryParse(Bytes, Kind, out Answer, out Error)
 
         /// <summary>
-        /// The answer as the station sent it: a CBOR map { "started" } and,
-        /// where it did not start, its "reason" - a reason this phone does not
-        /// know is kept as it came.
+        /// The answer as the station sent it: a CBOR map { "started" } to a
+        /// start, { "stopped" } to a stop, and, where it did not, its
+        /// "reason" - a reason this phone does not know is kept as it came.
         /// </summary>
+        /// <param name="Bytes">The answer as it came.</param>
+        /// <param name="Kind">What it answers: <see cref="StationTransfer.Start"/> or <see cref="StationTransfer.Stop"/>.</param>
         public static Boolean TryParse(Byte[]                                  Bytes,
+                                       String                                  Kind,
                                        [NotNullWhen(true)]  out StationAnswer? Answer,
                                        [NotNullWhen(false)] out String?        Error)
         {
@@ -329,14 +373,15 @@ namespace cloud.charging.open.Smartphone.Provider
             {
 
                 var map = CBORValue.Parse(Bytes);
+                var key = KeyOf(Kind);
 
-                if (!map.TryGetValue(CBORValue.FromText("started"), out var started) || !started.TryGetBoolean(out var yes))
-                    throw new FormatException("it does not say whether it started.");
+                if (!map.TryGetValue(CBORValue.FromText(key), out var said) || !said.TryGetBoolean(out var yes))
+                    throw new FormatException($"it does not say whether it {key}.");
 
                 String? Text(String Key)
                     => map.TryGetValue(CBORValue.FromText(Key), out var value) && value.TryGetText(out var text) ? text : null;
 
-                Answer  = new StationAnswer(yes, yes ? null : Text("reason") ?? "Unknown", Text("text"));
+                Answer  = new StationAnswer(yes, yes ? null : Text("reason") ?? "Unknown", Text("text"), Kind);
                 Error   = null;
                 return true;
 
@@ -360,13 +405,13 @@ namespace cloud.charging.open.Smartphone.Provider
         {
 
             var entries = new List<KeyValuePair<CBORValue, CBORValue>> {
-                              new (CBORValue.FromText("started"), CBORValue.FromBoolean(Started))
+                              new (CBORValue.FromText(Key), CBORValue.FromBoolean(Success))
                           };
 
-            if (!Started)
+            if (!Success)
                 entries.Add(new (CBORValue.FromText("reason"), CBORValue.FromText(Reason ?? "Unknown")));
 
-            if (!Started && Text is not null)
+            if (!Success && Text is not null)
                 entries.Add(new (CBORValue.FromText("text"),   CBORValue.FromText(Text)));
 
             return CBORValue.FromMap(entries).ToByteArray(CBORWriterOptions.Canonical);

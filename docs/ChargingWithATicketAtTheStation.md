@@ -178,13 +178,12 @@ bill.
 How the bytes travel (the paper's §10.7):
 
 - **NFC:** the phone is a card (host card emulation) of the application
-  `F0 4F 43 43 54 4B 54`; the station is the reader. SELECT - the app answers
-  its version and its nonce; CHALLENGE - the station's challenge, in chained
-  commands; GET TICKET - the map, in response chaining (`61 xx`, GET
-  RESPONSE); RESULT - the station's answer. Some 9.3 KB of a composite ticket
-  and request, half a second to a second and a half. **Open:** the paper names
-  the steps, and not yet their CLA and INS bytes, nor the format of the answer
-  to SELECT.
+  `F0 4F 43 43 54 4B 54`; the station is the reader. SELECT (`00 A4 04 00`) -
+  the app answers `{"v": 1, "nonce": h'16 bytes'}` and `90 00`; CHALLENGE
+  (`80 10 00 00`) - the station's challenge, in chained commands; GET TICKET
+  (`80 20 00 00`) - the map, in response chaining (`61 xx`, GET RESPONSE
+  `00 C0 00 00`); RESULT (`80 30 00 00`) - the station's answer. Some 9.3 KB of
+  a composite ticket and request, half a second to a second and a half.
 - **BLE:** the station's GATT service `b4d73cff-3858-4207-a70d-9f49affd77e7`;
   the app writes its nonce to `5165c869-…` and gets the challenge indicated,
   writes the map to `e9264bd6-…` and gets the answer indicated on
@@ -229,8 +228,9 @@ app's pages.
   the SHA-256 of the start request of version 2 as it was sent, `at`, a nonce,
   and a new challenge of the station -, signed by the ticket key alone
   (`Smartphone.StopAtStationAsync`), sent as `{"ticket": h'…', "stop": h'…'}`.
-  **Open:** the paper says the stop request, and not yet the key of the map it
-  goes in; this app uses `"stop"`.
+  The station answers `{"stopped": true}` or `{"stopped": false, "reason": "…"}`;
+  `NotCharging` - the charge was over already - is stopped all the same, not
+  refused.
 - **By unplugging,** the limit, the vehicle or the station: the station ends
   the transaction, and the meter signs the end.
 
@@ -261,8 +261,6 @@ lock.
 |---|---|
 | The phone offline, the station online: the CSMS asking the EMP | [Who is offline](#who-is-offline) |
 | NFC and BLE themselves, in the apps | [Step 3](#step-3---app--station-the-ticket-and-the-start-request) |
-| The CLA and INS bytes of the APDUs, and the answer to SELECT | [Step 3](#step-3---app--station-the-ticket-and-the-start-request) |
-| The key of a stop request in the map | [Step 6](#step-6---stopping) |
 | The session of a charge started at a station, its meter values over BLE | [Step 5](#step-5---app-while-it-charges) |
 | The station's challenge checked afterwards; the roots of operators on the phone | [Step 7](#step-7---app-afterwards) |
 | What became of a ticket shown, asked of the EMP | [Step 7](#step-7---app-afterwards) |
@@ -274,5 +272,5 @@ lock.
 |---|---|
 | EMP | the offline profile, the ticket issuers and the signed status list (EMP 8ffae1b and later) |
 | WWCP_Core | the ticket's format and the status list, read by the EMP and a station alike (`WWCP_CoreData/ChargingTickets`) |
-| Smartphone | tickets kept as the profile says ([`Smartphone.Offline.cs`](../Smartphone/Smartphone.Offline.cs)); the status list checked; the station's challenge read, the start and stop requests of version 2, the map and the station's answer, the BLE framing ([`Provider/TicketStation.cs`](../Smartphone/Provider/TicketStation.cs)); a station in its tests that checks as §10.8 says ([`SmartphoneTests/TestStation.cs`](../SmartphoneTests/TestStation.cs)) |
+| Smartphone | tickets kept as the profile says ([`Smartphone.Offline.cs`](../Smartphone/Smartphone.Offline.cs)); the status list checked; the station's challenge read, the start and stop requests of version 2, the map and the station's answer to a start and to a stop, the BLE framing ([`Provider/TicketStation.cs`](../Smartphone/Provider/TicketStation.cs)); a station in its tests that checks as §10.8 says ([`SmartphoneTests/TestStation.cs`](../SmartphoneTests/TestStation.cs)) |
 | Station, CSMS | nothing of it yet |

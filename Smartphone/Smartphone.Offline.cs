@@ -278,7 +278,7 @@ namespace cloud.charging.open.Smartphone
                 if (!TryWriteOwnerOnly(TicketFile(ticket.Id), shown.ToStorageJSON(), out var notKept))
                     return (null, $"The charging ticket {ticket.Id} could not be kept as shown, and was not shown: {notKept}");
 
-                var (answer, noAnswer) = await AnswerOfAsync(Station, StationTransfer.Map(ticket.Ticket, StationTransfer.Start, request), CancellationToken);
+                var (answer, noAnswer) = await AnswerOfAsync(Station, StationTransfer.Start, StationTransfer.Map(ticket.Ticket, StationTransfer.Start, request), CancellationToken);
 
                 var result = new StationResult(shown, challenge, answer);
 
@@ -314,7 +314,8 @@ namespace cloud.charging.open.Smartphone
         /// challenge of the station, which has to name the EVSE of the start,
         /// and a stop request of version 2 naming it and the start request as
         /// it was sent, signed by the ticket's key alone (Charging Tickets 0.4,
-        /// §10.6).
+        /// §10.6). The station answers { "stopped" }; a charge that was over
+        /// already it answers "NotCharging", which is stopped all the same.
         /// </summary>
         /// <param name="Station">The station, over NFC or BLE.</param>
         /// <param name="TicketId">The ticket the charge was started on.</param>
@@ -361,12 +362,12 @@ namespace cloud.charging.open.Smartphone
                 if (!TryWriteOwnerOnly(TicketFile(ticket.Id), stopping.ToStorageJSON(), out var notKept))
                     return (null, $"The stop of the charge on the charging ticket {ticket.Id} could not be kept, and was not sent: {notKept}");
 
-                var (answer, noAnswer) = await AnswerOfAsync(Station, StationTransfer.Map(ticket.Ticket, StationTransfer.Stop, request), CancellationToken);
+                var (answer, noAnswer) = await AnswerOfAsync(Station, StationTransfer.Stop, StationTransfer.Map(ticket.Ticket, StationTransfer.Stop, request), CancellationToken);
 
                 if (answer is null)
                     return (new StationResult(stopping, challenge, null), $"The station gave no answer: {noAnswer} Whether it stopped, its meter's signed end value tells.");
 
-                Log.Info($"The station {challenge.Station} {(answer.Started ? "stopped" : $"did not stop ({answer.Reason})")} the charge at {ticket.EVSEId} on the charging ticket {ticket.Id}.",
+                Log.Info($"The station {challenge.Station} {(answer.Success ? "stopped" : answer.Stopped ? "had ended" : $"did not stop ({answer.Reason})")} the charge at {ticket.EVSEId} on the charging ticket {ticket.Id}.",
                          "provider", "charging", "offline");
 
                 return (new StationResult(stopping, challenge, answer), null);
@@ -422,6 +423,7 @@ namespace cloud.charging.open.Smartphone
         #region (private) AnswerOfAsync(Station, Map, CancellationToken)
 
         private static async Task<(StationAnswer? Answer, String? Error)> AnswerOfAsync(ITicketStation     Station,
+                                                                                        String             Kind,
                                                                                         Byte[]             Map,
                                                                                         CancellationToken  CancellationToken)
         {
@@ -431,7 +433,7 @@ namespace cloud.charging.open.Smartphone
 
                 var bytes = await Station.SendAsync(Map, CancellationToken);
 
-                return StationAnswer.TryParse(bytes, out var answer, out var unreadable)
+                return StationAnswer.TryParse(bytes, Kind, out var answer, out var unreadable)
                            ? (answer, null)
                            : (null,   unreadable);
 

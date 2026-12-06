@@ -59,6 +59,7 @@ namespace cloud.charging.open.Smartphone.Tests
 
         private readonly ConcurrentDictionary<String, Byte[]>  started  = new();
         private readonly ConcurrentBag<String>                 stopped  = [];
+        private readonly ConcurrentBag<String>                 ended    = [];
 
         #endregion
 
@@ -123,6 +124,17 @@ namespace cloud.charging.open.Smartphone.Tests
 
         #endregion
 
+
+        #region End(TicketId)
+
+        /// <summary>
+        /// The charge on the given ticket over by itself: unplugged, or its
+        /// limit reached.
+        /// </summary>
+        public void End(String TicketId)
+            => ended.Add(TicketId);
+
+        #endregion
 
         #region SetTicketIssuers(Certificates) / SetTicketStatus(Signed)
 
@@ -225,7 +237,9 @@ namespace cloud.charging.open.Smartphone.Tests
         private StationAnswer Check(Byte[] Map, Byte[]? Challenge)
         {
 
-            static StationAnswer No(String Reason) => new (false, Reason);
+            var stop = StationTransfer.TryRead(Map, out _, out var asked, out _) && asked == StationTransfer.Stop;
+
+            StationAnswer No(String Reason) => new (false, Reason, Kind: stop ? StationTransfer.Stop : StationTransfer.Start);
 
             if (!StationTransfer.TryRead(Map, out var ticketBytes, out var kind, out var requestBytes))
                 return No("BadStartRequest");
@@ -297,20 +311,23 @@ namespace cloud.charging.open.Smartphone.Tests
         {
 
             if (!started.TryGetValue(Id, out var start))
-                return new StationAnswer(false, "BadStartRequest");
+                return new StationAnswer(false, "BadStartRequest", Kind: StationTransfer.Stop);
 
             if (Field("typ")?.AsText() != "StopRequest" || Field("v")?.AsInt64() != 2 ||
                 Field("ticket")?.TryGetBytes(out var digest) != true || !digest.AsSpan().SequenceEqual(SHA256.HashData(TicketBytes)) ||
                 Field("start")?. TryGetBytes(out var startDigest) != true || !startDigest.AsSpan().SequenceEqual(SHA256.HashData(start)))
-                return new StationAnswer(false, "BadStartRequest");
+                return new StationAnswer(false, "BadStartRequest", Kind: StationTransfer.Stop);
 
             if (!SignedByIssuerAndKey(Ticket, out var ticketKey, out var ticketAlgorithm) ||
                 Request.Signatures.Count != 1 || !SharedTicket.Verifies(ticketKey!, Request, Request.Signatures[0], ticketAlgorithm!.Value))
-                return new StationAnswer(false, "BadSignature");
+                return new StationAnswer(false, "BadSignature", Kind: StationTransfer.Stop);
+
+            if (ended.Contains(Id) || stopped.Contains(Id))
+                return new StationAnswer(false, StationAnswer.NotCharging, Kind: StationTransfer.Stop);
 
             stopped.Add(Id);
 
-            return new StationAnswer(true);
+            return new StationAnswer(true, Kind: StationTransfer.Stop);
 
         }
 
