@@ -49,6 +49,7 @@ namespace cloud.charging.open.Smartphone.Provider
     /// <param name="ReceivedAt">When the phone was told.</param>
     /// <param name="Algorithms">The signature algorithms the provider accepts for account keys and ticket keys, the one it prefers first: "ML-DSA-44-Ed25519", "ES256" - or null, where it lists none, as a provider from before version 3 of the tickets, which knows P-256 alone.</param>
     /// <param name="IssuerPEM">The certificate of its ticket issuer, as it said it this time.</param>
+    /// <param name="Offline">The tickets this phone keeps for a station offline, as the provider says them - or null, where it says none.</param>
     public sealed record ProviderStanding(String                  State,
                                           String?                 Reason,
                                           String?                 Message,
@@ -56,7 +57,8 @@ namespace cloud.charging.open.Smartphone.Provider
                                           TicketConditions        Conditions,
                                           DateTimeOffset          ReceivedAt,
                                           IReadOnlyList<String>?  Algorithms  = null,
-                                          String?                 IssuerPEM   = null)
+                                          String?                 IssuerPEM   = null,
+                                          OfflineProfile?         Offline     = null)
     {
 
         #region Properties
@@ -143,9 +145,10 @@ namespace cloud.charging.open.Smartphone.Provider
                                   : null;
 
             var issuerPEM   = Tickets?["issuer"]?["pem"]?.Value<String>() is { Length: > 0 } pem ? pem : null;
+            var offline     = OfflineProfile.Parse(Tickets?["offline"]);
 
             if (Tickets?["account"] is not JObject account)
-                return new ProviderStanding("active", null, null, AccountTicketLimits.None, TicketConditions.None, Now, algorithms, issuerPEM);
+                return new ProviderStanding("active", null, null, AccountTicketLimits.None, TicketConditions.None, Now, algorithms, issuerPEM, offline);
 
             return new ProviderStanding(account.Value<String>("state") is { Length: > 0 } state ? state : "active",
                                         account.Value<String>("reason"),
@@ -154,7 +157,8 @@ namespace cloud.charging.open.Smartphone.Provider
                                         TicketConditions.Parse(account["conditions"]),
                                         Now,
                                         algorithms,
-                                        issuerPEM);
+                                        issuerPEM,
+                                        offline);
 
         }
 
@@ -173,6 +177,7 @@ namespace cloud.charging.open.Smartphone.Provider
                     new JProperty("limits",      Limits.ToJSON()),
                     new JProperty("conditions",  Conditions.ToJSON()),
                     new JProperty("algorithms",  Algorithms is null ? null : new JArray(Algorithms)),
+                    new JProperty("offline",     Offline?.ToJSON()),
                     new JProperty("receivedAt",  ReceivedAt.ToString("o")));
 
         #endregion

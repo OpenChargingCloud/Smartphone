@@ -57,6 +57,7 @@ namespace cloud.charging.open.Smartphone
     /// | <c>POST v1/provider/signup</c> | <c>{ "url", "username", "email" }</c>: an account made there, with a password the phone keeps, and an account key |
     /// | <c>POST v1/provider/signin</c> | <c>{ "url", "username", "password" }</c>: an account the driver has there, taken, and an account key |
     /// | <c>POST v1/provider/forget</c> | the account forgotten, its account key taken back there |
+    /// | <c>POST v1/provider/offline-tickets</c> | tickets kept for a station offline, as many as the provider's offline profile says; those its status list says were taken back deleted first |
     /// </para>
     /// <para>
     /// No event of its own on the node's stream: that stream is for whoever
@@ -142,6 +143,7 @@ namespace cloud.charging.open.Smartphone
             AddHandler(HTTPPath.Root + "v1/provider/signup",                  PostProviderSignUp,        HTTPMethod.POST);
             AddHandler(HTTPPath.Root + "v1/provider/signin",                  PostProviderSignIn,        HTTPMethod.POST);
             AddHandler(HTTPPath.Root + "v1/provider/forget",                  PostProviderForget,        HTTPMethod.POST);
+            AddHandler(HTTPPath.Root + "v1/provider/offline-tickets",         PostOfflineTickets,        HTTPMethod.POST);
 
         }
 

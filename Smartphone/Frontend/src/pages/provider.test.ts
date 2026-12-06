@@ -63,6 +63,11 @@ function smartphone({ method, path, body }: Asked): unknown {
 
     }
 
+    if (method === 'POST' && path === '/provider/offline-tickets') {
+        current = { ...current, offline: { ...current.offline!, kept: 3 } };
+        return { ...current, message: '3 ticket(s) kept for a station offline.' };
+    }
+
     if (method === 'POST' && path === '/provider/forget') {
         current = none;
         return { ...none, message: 'This phone has forgotten its account at DE*GDF.' };
@@ -154,6 +159,38 @@ describe('the e-mobility provider', () => {
 
         assert.match(root.querySelector('#provider-unknown-conditions')!.textContent!, /tariff, which this phone does not know/);
         assert.match(root.textContent!, /in DE/);
+
+    });
+
+    it('shows the tickets kept for a station offline, and keeps more', async () => {
+
+        current = { ...phone1, offline: { profile: { limits: { kWh: 20 }, validityDays: 7, count: 3, notBefore: 'startOfDayUTC' },
+                                          kept: 1,
+                                          status: { issuedAt: '2026-12-06T12:00:00Z', notAfter: '2026-12-07T12:00:00Z', revoked: 2 } } };
+
+        const root = await open(providerPage, '/configuration/provider', [ 'provider:read', 'charging:run' ],
+                                smartphone, root => root.querySelector('#provider-offline') !== null);
+
+        assert.equal(root.querySelector('#provider-offline-kept')!.textContent, '1 of 3');
+        assert.match(root.querySelector('#provider-offline')!.textContent!, /20 kWh, good for 7 day\(s\)/);
+        assert.match(root.querySelector('#provider-offline-status')!.textContent!, /^2, as the provider's list/);
+
+        root.querySelector<HTMLButtonElement>('#provider-keep-offline')!.click();
+
+        await until(() => root.querySelector('#provider-offline-kept')?.textContent === '3 of 3', 'no more tickets were kept');
+
+        assert.match(root.querySelector('#provider-note')!.textContent!, /3 ticket\(s\) kept/);
+
+    });
+
+    it('shows no card for a station offline where the provider names no profile', async () => {
+
+        current = { ...phone1, offline: { profile: null, kept: 0, status: null } };
+
+        const root = await open(providerPage, '/configuration/provider', [ 'provider:read', 'charging:run' ],
+                                smartphone, root => root.querySelector('.provider-account') !== null);
+
+        assert.equal(root.querySelector('#provider-offline'), null);
 
     });
 

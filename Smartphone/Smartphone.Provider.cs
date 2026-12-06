@@ -613,6 +613,7 @@ namespace cloud.charging.open.Smartphone
                        new JProperty("set",             account is not null),
                        new JProperty("account",         account?.ToJSON()),
                        new JProperty("standing",        standing?.ToJSON()),
+                       new JProperty("offline",         OfflineJSON(standing)),
                        new JProperty("ticketValidity",  (Int32) ChargingTickets.Validity.TotalMinutes),
                        new JProperty("directory",       ProviderPath)
                    );
@@ -676,47 +677,77 @@ namespace cloud.charging.open.Smartphone
             if (standing.KeyAlgorithm is not COSEAlgorithm algorithm)
                 return (null, $"{account.Party} issues no charging ticket for {EVSEId}: {standing.WhyNoKey}");
 
-            var       ticketKey   = SigningKey.New(algorithm);
-            var       accountKey  = account.AccountKey();
-            using var issuer      = account.Issuer();
+            var now = DateTimeOffset.FromUnixTimeSeconds(TimeProvider.GetUtcNow().ToUnixTimeSeconds());
 
-            var now       = DateTimeOffset.FromUnixTimeSeconds(TimeProvider.GetUtcNow().ToUnixTimeSeconds());
+            return await IssueAsync(account, standing, algorithm, EVSEId, Limits, conditions, now, now + ChargingTickets.Validity, false);
+
+        }
+
+        #endregion
+
+        #region (private) IssueAsync(Account, Standing, Algorithm, EVSEId, Limits, Conditions, NotBefore, NotAfter, Offline)
+
+        /// <summary>
+        /// A charging ticket from the e-mobility provider: a key made for it
+        /// alone, the payload signed by that key and the phone's account key -
+        /// and back from the provider signed by its key and the provider's,
+        /// the account's signature gone. Kept, with its key.
+        /// </summary>
+        /// <param name="EVSEId">The EVSE it is asked for - empty for a ticket kept for a station offline.</param>
+        /// <param name="Offline">Whether it is kept for a station offline.</param>
+        private async Task<(IssuedTicket? Ticket, String? Error)> IssueAsync(ProviderAccount   Account,
+                                                                             ProviderStanding  Standing,
+                                                                             COSEAlgorithm     Algorithm,
+                                                                             String            EVSEId,
+                                                                             TicketLimits?     Limits,
+                                                                             TicketConditions  Conditions,
+                                                                             DateTimeOffset    NotBefore,
+                                                                             DateTimeOffset    NotAfter,
+                                                                             Boolean           Offline)
+        {
+
+            var       what        = Offline ? "a station offline" : EVSEId;
+            var       ticketKey   = SigningKey.New(Algorithm);
+            var       accountKey  = Account.AccountKey();
+            using var issuer      = Account.Issuer();
+
             var id        = RandomNumberGenerator.GetBytes(16);
-            var payload   = ChargingTickets.Payload(id, account.Party, ticketKey, now, now + ChargingTickets.Validity, Limits, conditions, standing.TicketVersion);
-            var kid       = Convert.FromHexString(account.AccountCertificateId);
+            var payload   = ChargingTickets.Payload(id, Account.Party, ticketKey, NotBefore, NotAfter, Limits, Conditions, Standing.TicketVersion);
+            var kid       = Convert.FromHexString(Account.AccountCertificateId!);
             var request   = ChargingTickets.Request(payload, ticketKey, accountKey, kid);
 
-            var answer    = await ClientOf(account).TicketAsync(request);
+            var answer    = await ClientOf(Account).TicketAsync(request);
 
             if (!answer.Success)
-                return (null, $"{account.Party} issued no charging ticket for {EVSEId}: {answer.Problem}");
+                return (null, $"{Account.Party} issued no charging ticket for {what}: {answer.Problem}");
 
             if (!TryBase64(answer.JSON?["ticket"], out var issued))
-                return (null, $"{account.Party} answered the ticket for {EVSEId} with no ticket.");
+                return (null, $"{Account.Party} answered the ticket for {what} with no ticket.");
 
             if (!ChargingTickets.TryCheckIssued(issued, payload, ticketKey, issuer, kid, out var problem))
                 return (null, problem);
 
             var ticket = new IssuedTicket(Convert.ToHexStringLower(id),
-                                          account.Party,
-                                          now,
-                                          now + ChargingTickets.Validity,
+                                          Account.Party,
+                                          NotBefore,
+                                          NotAfter,
                                           issued,
                                           ticketKey.ToPEM(),
                                           ticketKey.Thumbprint,
                                           Convert.ToHexStringLower(SHA256.HashData(issuer.RawData)),
                                           EVSEId,
                                           TimeProvider.GetUtcNow(),
-                                          Limits: Limits);
+                                          Limits:   Limits,
+                                          Offline:  Offline);
 
             // Its key signs what is done with the ticket from now on: lost, and
             // the ticket is nobody's.
             Directory.CreateDirectory(ProviderTicketsPath);
 
             if (!TryWriteOwnerOnly(TicketFile(ticket.Id), ticket.ToStorageJSON(), out var error))
-                return (null, $"The charging ticket for {EVSEId} could not be kept, and with it its key: {error}");
+                return (null, $"The charging ticket for {what} could not be kept, and with it its key: {error}");
 
-            Log.Info($"{account.Party} issued the charging ticket {ticket.Id} for {EVSEId}, good until {ticket.NotAfter:o}{(Limits is not null ? $" and limited to {Limits.InWords}" : "")}{(!conditions.IsEmpty ? $", {conditions.InWords}" : "")}: its key {ticket.KeyThumbprint[..16]}…, of {algorithm.Name}, " +
+            Log.Info($"{Account.Party} issued the charging ticket {ticket.Id} for {what}, good until {ticket.NotAfter:o}{(Limits is not null ? $" and limited to {Limits.InWords}" : "")}{(!Conditions.IsEmpty ? $", {Conditions.InWords}" : "")}: its key {ticket.KeyThumbprint[..16]}…, of {Algorithm.Name}, " +
                      "signed by the provider's ticket issuer and not by the account.",
                      "provider", "charging");
 

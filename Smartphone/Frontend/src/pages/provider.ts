@@ -1,4 +1,4 @@
-import { api, type AccountTicketLimits, type ProviderAccount, type ProviderSettings, type ProviderStanding, type TicketConditions } from '../api/client';
+import { api, type AccountTicketLimits, type ProviderAccount, type ProviderOffline, type ProviderSettings, type ProviderStanding, type TicketConditions } from '../api/client';
 import { auth } from '../auth';
 import { dayAndTime } from '../charging/words';
 import { must } from '@node/html';
@@ -30,6 +30,19 @@ export function limitsInWords(Limits: AccountTicketLimits): string[] {
     if (Limits.maxMinutes      !== undefined) words.push(`${Limits.maxMinutes} minutes at the most`);
     if (Limits.maxValidityDays !== undefined) words.push(`good for ${Limits.maxValidityDays} day(s) at the most`);
     if (Limits.maxOpenTickets  !== undefined) words.push(`${Limits.maxOpenTickets} open at once at the most`);
+
+    return words;
+
+}
+
+/** What a ticket kept for a station offline names, in words: "20 kWh", "120 minutes", ... */
+export function offlineLimitsInWords(Limits: { kWh?: number; minutes?: number; kW?: number }): string[] {
+
+    const words: string[] = [];
+
+    if (Limits.kWh     !== undefined) words.push(`${Limits.kWh} kWh`);
+    if (Limits.minutes !== undefined) words.push(`${Limits.minutes} minutes`);
+    if (Limits.kW      !== undefined) words.push(`${Limits.kW} kW`);
 
     return words;
 
@@ -74,6 +87,7 @@ export const providerPage: Page = {
         render(content, html`<div class="loading">Loading ...</div>`);
 
         const mayChange = auth.can('provider', 'edit');
+        const mayCharge = auth.can('charging', 'run');
 
         let cancelled  = false;
         let current:   ProviderSettings | null = null;
@@ -101,7 +115,7 @@ export const providerPage: Page = {
                 ${said !== null ? html`<div class="notice" id="provider-note" role="status">${said}</div>` : nothing}
 
                 <div class="cards">
-                    ${settings.account !== null ? accountView(settings.account, settings.standing, settings.ticketValidity) : signUpView()}
+                    ${settings.account !== null ? accountView(settings.account, settings.standing, settings.ticketValidity, settings.offline ?? null) : signUpView()}
                 </div>
 
             `);
@@ -109,7 +123,7 @@ export const providerPage: Page = {
         }
 
 
-        function accountView(account: ProviderAccount, standing: ProviderStanding | null, validity: number): TemplateResult {
+        function accountView(account: ProviderAccount, standing: ProviderStanding | null, validity: number, offline: ProviderOffline | null): TemplateResult {
 
             const limits      = standing !== null ? limitsInWords(standing.limits) : [];
             const conditions  = standing !== null ? conditionsInWords(standing.conditions ?? {}) : [];
@@ -196,6 +210,33 @@ export const providerPage: Page = {
                     </p>
 
                 </section>
+
+                ${offline?.profile ? html`
+                    <section class="card" id="provider-offline">
+
+                        <h2><i class="fa-solid fa-plug-circle-xmark"></i> For a station offline</h2>
+
+                        <div class="kv-list">
+                            ${kv('Kept',          html`<span id="provider-offline-kept">${offline.kept} of ${offline.profile.count}</span>`)}
+                            ${kv('Each',          `${offlineLimitsInWords(offline.profile.limits).join(', ')}, good for ${offline.profile.validityDays} day(s) from the start of the day (UTC)`)}
+                            ${offline.status !== null ? kv('Taken back', html`<span id="provider-offline-status">${offline.status.revoked}, as the provider's list of ${dayAndTime(offline.status.issuedAt)} says</span>`) : nothing}
+                        </div>
+
+                        ${mayCharge ? html`
+                            <div class="form-actions">
+                                <button type="button" id="provider-keep-offline" class="btn" @click=${() => void keepOffline()}>Keep tickets</button>
+                                <span id="provider-offline-error" class="form-error" role="alert"></span>
+                            </div>
+                        ` : nothing}
+
+                        <p class="small muted">
+                            Tickets fetched beforehand, all alike for every driver of the provider, shown to the station
+                            itself over NFC or Bluetooth where it or this phone is offline. Each is shown once; one the
+                            provider's list says was taken back is deleted with its key.
+                        </p>
+
+                    </section>
+                ` : nothing}
 
             `;
 
@@ -301,6 +342,10 @@ export const providerPage: Page = {
 
         async function forget(): Promise<void> {
             await save('#provider-error', () => api.provider.forget());
+        }
+
+        async function keepOffline(): Promise<void> {
+            await save('#provider-offline-error', () => api.provider.keepOffline());
         }
 
 

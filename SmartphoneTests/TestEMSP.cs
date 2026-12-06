@@ -39,6 +39,8 @@ using org.GraphDefined.Vanaheimr.Hermod.HTTP;
 
 using cloud.charging.open.Smartphone.Provider;
 
+using TicketStatusList = cloud.charging.open.protocols.WWCP.ChargingTickets.TicketStatusList;
+
 #endregion
 
 namespace cloud.charging.open.Smartphone.Tests
@@ -180,6 +182,27 @@ namespace cloud.charging.open.Smartphone.Tests
         public IReadOnlyList<String>? Algorithms  { get; set; } = [ SigningKey.Composite.Name ];
 
         /// <summary>
+        /// The offline profile it names in GET /api/v1/tickets, as the EMSP's
+        /// contracts.offlineTickets: { "limits", "validityDays", "count",
+        /// "notBefore" } - or null, as an EMSP that names none.
+        /// </summary>
+        public JObject? Offline  { get; set; }
+
+        /// <summary>
+        /// How long a status list of it is good for.
+        /// </summary>
+        public TimeSpan StatusLifetime  { get; set; } = TimeSpan.FromDays(1);
+
+        /// <summary>
+        /// The certificates of its ticket issuers, the one that signs now first.
+        /// </summary>
+        public IReadOnlyList<X509Certificate2> IssuerCertificates
+
+            => CurrentIssuer.Certificate == compositeIssuer
+                   ? [ compositeIssuer, ecIssuer ]
+                   : [ ecIssuer, compositeIssuer ];
+
+        /// <summary>
         /// The certificate of its ticket issuer: of the first algorithm it lists.
         /// </summary>
         public X509Certificate2 Issuer
@@ -260,6 +283,8 @@ namespace cloud.charging.open.Smartphone.Tests
             api.AddHandler(HTTPPath.Parse("/api/v1/tickets"),                   request => Task.FromResult(emsp.PostTicket(request)),    HTTPMethod.POST);
             api.AddHandler(HTTPPath.Parse("/api/v1/account-keys"),              request => Task.FromResult(emsp.PostAccountKey(request)), HTTPMethod.POST);
             api.AddHandler(HTTPPath.Parse("/api/v1/account-keys/{id}/revoke"),  request => Task.FromResult(emsp.RevokeKey(request)),     HTTPMethod.POST);
+            api.AddHandler(HTTPPath.Parse("/api/v1/tickets/issuers"),           request => Task.FromResult(emsp.GetIssuers(request)),    HTTPMethod.GET);
+            api.AddHandler(HTTPPath.Parse("/api/v1/tickets/status"),            request => Task.FromResult(emsp.GetStatus(request)),     HTTPMethod.GET);
             api.AddHandler(HTTPPath.Parse("/api/v1/tickets/{id}"),              request => emsp.GetTicketAsync(request),                 HTTPMethod.GET);
             api.AddHandler(HTTPPath.Parse("/api/v1/tickets/{id}/start"),        request => Task.FromResult(emsp.PostStart(request)),     HTTPMethod.POST);
             api.AddHandler(HTTPPath.Parse("/api/v1/tickets/{id}/stop"),         request => Task.FromResult(emsp.PostStop(request)),      HTTPMethod.POST);
@@ -613,6 +638,8 @@ namespace cloud.charging.open.Smartphone.Tests
                             ))
                         );
 
+            json.Add(new JProperty("offline", Offline));
+
             // As an EMSP from before version 3, which lists no algorithms.
             if (Algorithms is not null)
                 json.Add(new JProperty("algorithms", new JArray(Algorithms)));
@@ -630,6 +657,64 @@ namespace cloud.charging.open.Smartphone.Tests
             return JSON(Request, HTTPStatusCode.OK, json);
 
         }
+
+        #endregion
+
+        #region StatusList() / (private) GetIssuers(Request) / GetStatus(Request)
+
+        /// <summary>
+        /// The status list of its tickets, signed now by the ticket issuer that
+        /// signs now - by the other one where it misbehaves so
+        /// ("statusOfOtherIssuer"), or of another EMSP ("statusOfOtherEMSP").
+        /// </summary>
+        public Byte[] StatusList()
+        {
+
+            var now      = DateTimeOffset.FromUnixTimeSeconds(DateTimeOffset.UtcNow.ToUnixTimeSeconds());
+            var revoked  = revokedTickets.Keys.Where (id => ticketExpiry.TryGetValue(id, out var expiry) && expiry > now).
+                                               Select(Convert.FromHexString);
+
+            var list     = new TicketStatusList(Misbehave == "statusOfOtherEMSP" ? "DE*XYZ" : Party,
+                                                now,
+                                                now + StatusLifetime,
+                                                TicketStatusList.Sorted(revoked));
+
+            var (key, certificate) = Misbehave == "statusOfOtherIssuer"
+                                         ? (SigningKey.New(SigningKey.ES256), ecIssuer)
+                                         : CurrentIssuer;
+
+            return COSESign.Sign(list.Encode(),
+                                 key.PrivateKey,
+                                 COSEHeaders.Create(key.Algorithm, SHA256.HashData(certificate.RawData)),
+                                 BodyProtectedHeader:  new COSEHeaders((CBORValue.FromInt64(3), CBORValue.FromText(TicketStatusList.ContentType))),
+                                 CanonicalizePayload:  false).
+                            ToByteArray();
+
+        }
+
+        private HTTPResponse GetIssuers(HTTPRequest Request)
+
+            => JSON(Request, HTTPStatusCode.OK, new JObject(
+                   new JProperty("emsp",            Party),
+                   new JProperty("statusLifetime",  (Int32) StatusLifetime.TotalSeconds),
+                   new JProperty("issuers",         new JArray(IssuerCertificates.Select((certificate, index) => new JObject(
+                                                        new JProperty("algorithm",  certificate == compositeIssuer ? SigningKey.Composite.Name : SigningKey.ES256.Name),
+                                                        new JProperty("kid",        Convert.ToHexString(SHA256.HashData(certificate.RawData))),
+                                                        new JProperty("signs",      index == 0),
+                                                        new JProperty("subject",    certificate.Subject),
+                                                        new JProperty("notAfter",   certificate.NotAfter.ToUniversalTime().ToString("o")),
+                                                        new JProperty("pem",        certificate.ExportCertificatePem())
+                                                    ))))
+               ));
+
+        private HTTPResponse GetStatus(HTTPRequest Request)
+
+            => new HTTPResponse.Builder(Request) {
+                   HTTPStatusCode  = HTTPStatusCode.OK,
+                   ContentType     = HTTPContentType.TryParse("application/cose", out var cose) ? cose : HTTPContentType.Application.OCTETSTREAM,
+                   Content         = StatusList(),
+                   Connection      = ConnectionType.Close
+               };
 
         #endregion
 
@@ -1349,7 +1434,7 @@ namespace cloud.charging.open.Smartphone.Tests
         /// { 1: 7, 3: -58, -1: pub }, or on P-256 { 1: 2, -1: 1, -2: x, -3: y } -
         /// and no private part.
         /// </summary>
-        private static Boolean TryKeyOf(CBORValue                                        COSEKey,
+        internal static Boolean TryKeyOf(CBORValue                                        COSEKey,
                                         [NotNullWhen(true)]  out COSEAlgorithm?          Algorithm,
                                         [NotNullWhen(true)]  out AsymmetricKeyParameter? PublicKey,
                                         [NotNullWhen(false)] out String?                 Refusal)

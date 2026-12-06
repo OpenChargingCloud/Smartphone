@@ -112,6 +112,36 @@ namespace cloud.charging.open.Smartphone
 
         #endregion
 
+        #region (private) PostOfflineTickets(Request)
+
+        /// <summary>
+        /// POST /api/v1/provider/offline-tickets: tickets kept for a station
+        /// offline, as many as the provider's offline profile says - by whoever
+        /// may charge, as they are what a charge is started on. The account as
+        /// it is now, with how many are kept; 502 where the provider issued
+        /// none or not enough.
+        /// </summary>
+        private async Task<HTTPResponse> PostOfflineTickets(HTTPRequest Request)
+        {
+
+            if (!TryAuthorize(Request, Permission.Run(SmartphoneAccess.Charging), true, out _, out var refused))
+                return refused;
+
+            var (kept, error) = await Smartphone.KeepOfflineTicketsAsync();
+
+            if (error is not null)
+                return ErrorJSON(Request, HTTPStatusCode.BadGateway, kept.Count > 0 ? $"{kept.Count} ticket(s) kept for a station offline. {error}" : error);
+
+            var json = Smartphone.ProviderJSON();
+
+            json.AddFirst(new JProperty("message", $"{kept.Count} ticket(s) kept for a station offline."));
+
+            return JSONResponse(Request, HTTPStatusCode.OK, json);
+
+        }
+
+        #endregion
+
         #region (private) Answer(Request, Result)
 
         /// <summary>

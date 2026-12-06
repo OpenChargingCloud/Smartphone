@@ -1,0 +1,510 @@
+/*
+ * Copyright (c) 2014-2026 GraphDefined GmbH <achim.friedland@graphdefined.com>
+ * This file is part of Smartphone <https://github.com/OpenChargingCloud/Smartphone>
+ *
+ * Licensed under the Affero GPL license, Version 3.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.gnu.org/licenses/agpl.html
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+#region Usings
+
+using System.Buffers.Binary;
+using System.Diagnostics.CodeAnalysis;
+
+using org.GraphDefined.Vanaheimr.Illias;
+
+using BCX509Certificate = Org.BouncyCastle.X509.X509Certificate;
+
+#endregion
+
+namespace cloud.charging.open.Smartphone.Provider
+{
+
+    /// <summary>
+    /// A station a ticket is shown to, over NFC or BLE (Charging Tickets 0.4,
+    /// §10.7), as the phone talks to it: the phone's nonce answered with the
+    /// station's signed challenge, and a map of a ticket and a request
+    /// answered with whether it started. How the bytes travel - APDUs or GATT
+    /// writes - is the transport's.
+    /// </summary>
+    public interface ITicketStation
+    {
+
+        /// <summary>
+        /// The phone's nonce, 16 bytes, answered with the station's challenge:
+        /// a COSE_Sign1 of its station key (§10.5).
+        /// </summary>
+        Task<Byte[]> ChallengeAsync(Byte[]             Nonce,
+                                    CancellationToken  CancellationToken = default);
+
+        /// <summary>
+        /// The map of the ticket and a request, answered with the station's
+        /// answer: { "started" } or { "started": false, "reason" }.
+        /// </summary>
+        Task<Byte[]> SendAsync(Byte[]             Map,
+                               CancellationToken  CancellationToken = default);
+
+    }
+
+
+    /// <summary>
+    /// The identifiers of a station that takes tickets (Charging Tickets 0.4,
+    /// §10.7): the NFC application the phone emulates a card of, and the BLE
+    /// service and characteristics of the station.
+    /// </summary>
+    public static class TicketStationIds
+    {
+
+        /// <summary>
+        /// The AID of the NFC application: "OCCTKT" behind F0, a proprietary
+        /// AID of category F (ISO/IEC 7816-5). Its version is not in it.
+        /// </summary>
+        public static readonly Byte[]  NFCApplication        = [ 0xF0, 0x4F, 0x43, 0x43, 0x54, 0x4B, 0x54 ];
+
+        /// <summary>The GATT service of the station, its UUID alone in its advertisement.</summary>
+        public static readonly Guid    BLEService            = Guid.Parse("b4d73cff-3858-4207-a70d-9f49affd77e7");
+
+        /// <summary>The phone writes its nonce; the station indicates its challenge.</summary>
+        public static readonly Guid    BLEChallenge          = Guid.Parse("5165c869-edcb-4879-ae43-b94a9820d716");
+
+        /// <summary>The phone writes the map, in pieces.</summary>
+        public static readonly Guid    BLERequest            = Guid.Parse("e9264bd6-2596-4c87-b02d-d013486b2f1d");
+
+        /// <summary>The station indicates its answer, and meter values while it charges.</summary>
+        public static readonly Guid    BLEResult             = Guid.Parse("e22ed1ab-d92d-4584-b4ba-199d47c5cc40");
+
+    }
+
+
+    /// <summary>
+    /// The challenge of a station (Charging Tickets 0.4, §10.5): a COSE_Sign1
+    /// of its station key, the key's certificate up to its operator's root in
+    /// the protected "x5chain", over the phone's nonce and 16 random bytes of
+    /// the station's - with the station's id, its EVSEs and its clock.
+    /// </summary>
+    /// <param name="Station">The station, as it names itself.</param>
+    /// <param name="EVSEs">Its EVSEs.</param>
+    /// <param name="At">Its clock, as it signed.</param>
+    /// <param name="Challenge">Its 16 random bytes: what a request to it names.</param>
+    /// <param name="Proven">Whether its key's certificate leads to a root of an operator the phone holds: otherwise the phone checks it afterwards.</param>
+    /// <param name="Signed">The COSE_Sign1 as it came: kept, to be checked afterwards where it was not proven.</param>
+    public sealed record StationChallenge(String                 Station,
+                                          IReadOnlyList<String>  EVSEs,
+                                          DateTimeOffset         At,
+                                          Byte[]                 Challenge,
+                                          Boolean                Proven,
+                                          Byte[]                 Signed)
+    {
+
+        #region Data
+
+        /// <summary>What the payload of a challenge says it is.</summary>
+        public const String  Type     = "StationChallenge";
+
+        /// <summary>The version of the payload.</summary>
+        public const Int32   Version  = 1;
+
+        /// <summary>The length of the phone's nonce, and of the station's challenge.</summary>
+        public const Int32   Length   = 16;
+
+        #endregion
+
+        #region Names(EVSEId)
+
+        /// <summary>
+        /// Whether the station named the given EVSE among its own - as ids
+        /// are compared: without their stars, dashes and spaces, in upper case.
+        /// </summary>
+        public Boolean Names(String EVSEId)
+
+            => EVSEs.Any(evse => Even(evse) == Even(EVSEId));
+
+        private static String Even(String Id)
+
+            => new (Id.Where(character => character is not ('*' or '-' or ' ')).Select(Char.ToUpperInvariant).ToArray());
+
+        #endregion
+
+        #region (static) TryRead(Signed, Nonce, Roots, Now, out Challenge, out Error)
+
+        /// <summary>
+        /// The challenge a station answered the given nonce with: signed by
+        /// the key of the first certificate of its chain, with that key's
+        /// algorithm, and its payload naming that nonce. Proven, where the
+        /// chain leads to one of the given roots of operators; not proven
+        /// otherwise - the phone checks it afterwards, where it learns the
+        /// operator's root. A chain that leads to none of the roots it was
+        /// given is no challenge at all.
+        /// </summary>
+        /// <param name="Signed">The COSE_Sign1 as it came.</param>
+        /// <param name="Nonce">The phone's nonce it answers.</param>
+        /// <param name="Roots">The roots of operators the phone holds - none, where it holds none, e.g. offline.</param>
+        /// <param name="Now">The phone's clock, to check the certificates at.</param>
+        /// <param name="Challenge">The challenge.</param>
+        /// <param name="Error">Why it is none.</param>
+        public static Boolean TryRead(Byte[]                                     Signed,
+                                      Byte[]                                     Nonce,
+                                      IReadOnlyCollection<BCX509Certificate>     Roots,
+                                      DateTimeOffset                             Now,
+                                      [NotNullWhen(true)]  out StationChallenge? Challenge,
+                                      [NotNullWhen(false)] out String?           Error)
+        {
+
+            Challenge = null;
+
+            if (!COSESign1.TryParse(Signed, out var message, out var notCOSE) || message.Payload is null)
+            {
+                Error = $"The station's challenge is no COSE_Sign1 with its payload{(notCOSE is not null ? $": {notCOSE}" : ".")}";
+                return false;
+            }
+
+            if (message.ProtectedHeader.Algorithm is not COSEAlgorithm algorithm)
+            {
+                Error = "The station's challenge names no algorithm in its protected header.";
+                return false;
+            }
+
+            COSECertificateChain? chain;
+
+            try
+            {
+                chain = message.ProtectedHeader.TryGet(COSEHeaderLabel.X5Chain, out _)
+                            ? message.CertificateChain
+                            : null;
+            }
+            catch (COSEException e)
+            {
+                Error = $"The station's challenge has no certificate chain: {e.Message}";
+                return false;
+            }
+
+            if (chain is null)
+            {
+                Error = "The station's challenge has no certificate chain in its protected header: its key is not one anybody vouches for.";
+                return false;
+            }
+
+            if (!message.Verify(chain.PublicKey(), out var badSignature, ExpectedAlgorithm: algorithm))
+            {
+                Error = $"The station's challenge is not signed by the key of its certificate: {badSignature}";
+                return false;
+            }
+
+            var proven = false;
+
+            if (Roots.Count > 0)
+            {
+
+                if (!message.VerifyWithCertificateChain(Roots, out _, out var unproven, ExpectedAlgorithm: algorithm, At: Now))
+                {
+                    Error = $"The station's key is not one of an operator this phone knows: {unproven}";
+                    return false;
+                }
+
+                proven = true;
+
+            }
+
+            try
+            {
+
+                var payload = CBORValue.Parse(message.Payload);
+
+                CBORValue Of(String Key)
+                    => payload.TryGetValue(CBORValue.FromText(Key), out var value) ? value : throw new FormatException($"\"{Key}\" is missing.");
+
+                if (Of("typ").AsText() != Type || Of("v").AsInt64() != Version)
+                    throw new FormatException($"it says it is no \"{Type}\" of version {Version}.");
+
+                if (!Of("nonce").AsBytes().AsSpan().SequenceEqual(Nonce))
+                    throw new FormatException("it answers another nonce than this phone's.");
+
+                var challenge = Of("challenge").AsBytes();
+
+                if (challenge.Length != Length)
+                    throw new FormatException($"its challenge is not {Length} bytes.");
+
+                var evses = Of("evses").AsArray().Select(evse => evse.AsText()).ToArray();
+
+                if (evses.Length == 0)
+                    throw new FormatException("it names no EVSE.");
+
+                Challenge  = new StationChallenge(Of("station").AsText(),
+                                                  evses,
+                                                  DateTimeOffset.FromUnixTimeSeconds(Of("at").AsInt64()),
+                                                  challenge,
+                                                  proven,
+                                                  Signed);
+                Error      = null;
+                return true;
+
+            }
+            catch (Exception e) when (e is FormatException or InvalidOperationException or InvalidCastException or CBORException or ArgumentOutOfRangeException)
+            {
+                Error = $"The station's challenge is none: {e.Message}";
+                return false;
+            }
+
+        }
+
+        #endregion
+
+    }
+
+
+    /// <summary>
+    /// What a station answers a ticket and a request with (Charging Tickets
+    /// 0.4, §10.7): it started, or why not. Not signed: what the holder has
+    /// afterwards is the meter's signed start value.
+    /// </summary>
+    /// <param name="Started">Whether it started - or, for a stop, stopped.</param>
+    /// <param name="Reason">Why not: one of <see cref="Reasons"/>.</param>
+    /// <param name="Text">What the station said beside "Unknown".</param>
+    public sealed record StationAnswer(Boolean  Started,
+                                       String?  Reason  = null,
+                                       String?  Text    = null)
+    {
+
+        #region Reasons
+
+        /// <summary>
+        /// The reasons a station refuses with, and what each means to the
+        /// driver.
+        /// </summary>
+        public static IReadOnlyDictionary<String, String> Reasons { get; } = new Dictionary<String, String> {
+            [ "NoStatusList"    ] = "The station holds no list of the provider's tickets taken back that is still good: it takes no ticket of the provider until it is online again.",
+            [ "UnknownIssuer"   ] = "The station does not know the provider's ticket issuer: its operator takes no ticket of this provider offline.",
+            [ "BadSignature"    ] = "A signature of the ticket or the request does not hold.",
+            [ "NotValidNow"     ] = "The ticket is not good now, by the station's clock.",
+            [ "Revoked"         ] = "The ticket was taken back.",
+            [ "AlreadyUsed"     ] = "The ticket was started on before: one ticket, one charge.",
+            [ "NoLimits"        ] = "The ticket names no limit of energy or time, and a station offline starts none without.",
+            [ "ConditionNotMet" ] = "The ticket's conditions do not hold at this EVSE.",
+            [ "BadStartRequest" ] = "The request does not name this ticket or one of the station's EVSEs.",
+            [ "BadChallenge"    ] = "The request does not name the challenge the station just gave: ask again.",
+            [ "Unknown"         ] = "The station refused, and did not say why."
+        };
+
+        #endregion
+
+        #region InWords
+
+        /// <summary>
+        /// Why it did not start, for the driver.
+        /// </summary>
+        public String InWords
+
+            => Started
+                   ? "Started."
+                   : Reason is String reason && Reasons.TryGetValue(reason, out var meaning)
+                         ? reason == "Unknown" && Text is not null ? $"The station refused: {Text}" : meaning
+                         : $"The station refused, for a reason this phone does not know: \"{Reason ?? Text}\".";
+
+        #endregion
+
+        #region (static) TryParse(Bytes, out Answer, out Error)
+
+        /// <summary>
+        /// The answer as the station sent it: a CBOR map { "started" } and,
+        /// where it did not start, its "reason" - a reason this phone does not
+        /// know is kept as it came.
+        /// </summary>
+        public static Boolean TryParse(Byte[]                                  Bytes,
+                                       [NotNullWhen(true)]  out StationAnswer? Answer,
+                                       [NotNullWhen(false)] out String?        Error)
+        {
+
+            Answer = null;
+
+            try
+            {
+
+                var map = CBORValue.Parse(Bytes);
+
+                if (!map.TryGetValue(CBORValue.FromText("started"), out var started) || !started.TryGetBoolean(out var yes))
+                    throw new FormatException("it does not say whether it started.");
+
+                String? Text(String Key)
+                    => map.TryGetValue(CBORValue.FromText(Key), out var value) && value.TryGetText(out var text) ? text : null;
+
+                Answer  = new StationAnswer(yes, yes ? null : Text("reason") ?? "Unknown", Text("text"));
+                Error   = null;
+                return true;
+
+            }
+            catch (Exception e) when (e is FormatException or InvalidOperationException or InvalidCastException or CBORException)
+            {
+                Error = $"The station's answer is none: {e.Message}";
+                return false;
+            }
+
+        }
+
+        #endregion
+
+        #region ToBytes()
+
+        /// <summary>
+        /// The answer as a station sends it.
+        /// </summary>
+        public Byte[] ToBytes()
+        {
+
+            var entries = new List<KeyValuePair<CBORValue, CBORValue>> {
+                              new (CBORValue.FromText("started"), CBORValue.FromBoolean(Started))
+                          };
+
+            if (!Started)
+                entries.Add(new (CBORValue.FromText("reason"), CBORValue.FromText(Reason ?? "Unknown")));
+
+            if (!Started && Text is not null)
+                entries.Add(new (CBORValue.FromText("text"),   CBORValue.FromText(Text)));
+
+            return CBORValue.FromMap(entries).ToByteArray(CBORWriterOptions.Canonical);
+
+        }
+
+        #endregion
+
+    }
+
+
+    /// <summary>
+    /// What a phone sends a station (Charging Tickets 0.4, §10.7): one CBOR
+    /// map of the ticket and the request, each the bytes of its COSE_Sign -
+    /// { "ticket", "start" } to start, { "ticket", "stop" } to stop.
+    /// </summary>
+    public static class StationTransfer
+    {
+
+        /// <summary>The key of a start request in the map.</summary>
+        public const String  Start  = "start";
+
+        /// <summary>The key of a stop request in the map.</summary>
+        public const String  Stop   = "stop";
+
+        /// <summary>
+        /// The map of a ticket and a request.
+        /// </summary>
+        /// <param name="Ticket">The ticket, as the provider issued it.</param>
+        /// <param name="Kind"><see cref="Start"/> or <see cref="Stop"/>.</param>
+        /// <param name="Request">The request, signed by the ticket's key.</param>
+        public static Byte[] Map(Byte[]  Ticket,
+                                 String  Kind,
+                                 Byte[]  Request)
+
+            => CBORValue.FromMap([
+                   new (CBORValue.FromText("ticket"),  CBORValue.FromBytes(Ticket)),
+                   new (CBORValue.FromText(Kind),      CBORValue.FromBytes(Request))
+               ]).ToByteArray(CBORWriterOptions.Canonical);
+
+        /// <summary>
+        /// The ticket and the request of a map, as a station reads it.
+        /// </summary>
+        public static Boolean TryRead(Byte[]                                  Map,
+                                      [NotNullWhen(true)]  out Byte[]?        Ticket,
+                                      [NotNullWhen(true)]  out String?        Kind,
+                                      [NotNullWhen(true)]  out Byte[]?        Request)
+        {
+
+            Ticket   = null;
+            Kind     = null;
+            Request  = null;
+
+            try
+            {
+
+                var map = CBORValue.Parse(Map);
+
+                if (!map.TryGetValue(CBORValue.FromText("ticket"), out var ticket) || !ticket.TryGetBytes(out Ticket))
+                    return false;
+
+                foreach (var kind in new[] { Start, Stop })
+                    if (map.TryGetValue(CBORValue.FromText(kind), out var request) && request.TryGetBytes(out Request))
+                    {
+                        Kind = kind;
+                        return true;
+                    }
+
+                Ticket = null;
+                return false;
+
+            }
+            catch (Exception e) when (e is FormatException or InvalidOperationException or CBORException)
+            {
+                return false;
+            }
+
+        }
+
+    }
+
+
+    /// <summary>
+    /// How a map goes over BLE (Charging Tickets 0.4, §10.7): in writes with
+    /// response of the ATT MTU less three bytes each, the first beginning
+    /// with the length of the map, four bytes, big-endian.
+    /// </summary>
+    public static class BLEFrames
+    {
+
+        /// <summary>The smallest ATT MTU there is: BLE 4.0.</summary>
+        public const Int32 SmallestMTU  = 23;
+
+        /// <summary>What a write takes of the MTU: its opcode and handle.</summary>
+        public const Int32 WriteHeader  = 3;
+
+        /// <summary>
+        /// The pieces of a map, for the given MTU.
+        /// </summary>
+        public static IReadOnlyList<Byte[]> Split(Byte[]  Map,
+                                                  Int32   MTU)
+        {
+
+            if (MTU < SmallestMTU)
+                throw new ArgumentOutOfRangeException(nameof(MTU), $"An ATT MTU is {SmallestMTU} bytes at least.");
+
+            var framed = new Byte[4 + Map.Length];
+            BinaryPrimitives.WriteUInt32BigEndian(framed, (UInt32) Map.Length);
+            Map.CopyTo(framed, 4);
+
+            return framed.Chunk(MTU - WriteHeader).ToArray();
+
+        }
+
+        /// <summary>
+        /// The map of the pieces as they came - or null, where they are not
+        /// all there yet. More than the length says is no map.
+        /// </summary>
+        public static Byte[]? Join(IEnumerable<Byte[]> Pieces)
+        {
+
+            var received = Pieces.SelectMany(piece => piece).ToArray();
+
+            if (received.Length < 4)
+                return null;
+
+            var length = BinaryPrimitives.ReadUInt32BigEndian(received);
+
+            if (received.Length - 4 < length)
+                return null;
+
+            if (received.Length - 4 > length)
+                throw new FormatException($"The pieces hold {received.Length - 4} bytes, and the map is {length}.");
+
+            return received[4..];
+
+        }
+
+    }
+
+}

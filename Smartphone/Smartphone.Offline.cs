@@ -1,0 +1,654 @@
+/*
+ * Copyright (c) 2014-2026 GraphDefined GmbH <achim.friedland@graphdefined.com>
+ * This file is part of Smartphone <https://github.com/OpenChargingCloud/Smartphone>
+ *
+ * Licensed under the Affero GPL license, Version 3.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.gnu.org/licenses/agpl.html
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+#region Usings
+
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
+
+using Newtonsoft.Json;
+using Newtonsoft.Json.Linq;
+
+using Org.BouncyCastle.Crypto;
+
+using COSEAlgorithm     = org.GraphDefined.Vanaheimr.Illias.COSEAlgorithm;
+using COSESign          = org.GraphDefined.Vanaheimr.Illias.COSESign;
+using BCX509Certificate = Org.BouncyCastle.X509.X509Certificate;
+using SharedTicket      = cloud.charging.open.protocols.WWCP.ChargingTickets.ChargingTicket;
+using TicketStatusList  = cloud.charging.open.protocols.WWCP.ChargingTickets.TicketStatusList;
+
+using cloud.charging.open.Smartphone.Provider;
+
+#endregion
+
+namespace cloud.charging.open.Smartphone
+{
+
+    /// <summary>
+    /// What came of showing a ticket to a station: the ticket, as it is kept
+    /// now, the station's challenge, and its answer - null, where it gave
+    /// none, and then the meter's signed value or the bill tells.
+    /// </summary>
+    /// <param name="Ticket">The ticket shown, with the request it was shown with.</param>
+    /// <param name="Challenge">The station's challenge the request named.</param>
+    /// <param name="Answer">The station's answer, or null.</param>
+    public sealed record StationResult(IssuedTicket      Ticket,
+                                       StationChallenge  Challenge,
+                                       StationAnswer?    Answer);
+
+
+    public partial class Smartphone
+    {
+
+        #region Data
+
+        /// <summary>
+        /// One thing at a time with the tickets kept for a station offline:
+        /// none is fetched twice, nor shown twice.
+        /// </summary>
+        private readonly SemaphoreSlim  offlineLock  = new (1, 1);
+
+        private          TicketStatusList?  ticketStatus;
+
+        #endregion
+
+        #region Properties
+
+        /// <summary>
+        /// The newest status list of the provider's tickets this phone checked,
+        /// or null.
+        /// </summary>
+        public TicketStatusList? TicketStatus
+            => ticketStatus;
+
+        #endregion
+
+
+        #region OfflineTickets()
+
+        /// <summary>
+        /// The tickets this phone keeps for a station offline: not shown to
+        /// any station yet, and not over - the one that ends first first, and
+        /// of those that end alike the one of the lowest id: the next shown.
+        /// </summary>
+        public IReadOnlyList<IssuedTicket> OfflineTickets()
+        {
+
+            var now = TimeProvider.GetUtcNow();
+
+            return [ .. KeptTickets().Where  (ticket => ticket.Offline && !ticket.IsUsed && ticket.NotAfter > now).
+                                      OrderBy(ticket => ticket.NotAfter).
+                                      ThenBy (ticket => ticket.Id, StringComparer.Ordinal) ];
+
+        }
+
+        #endregion
+
+        #region KeepOfflineTicketsAsync(CancellationToken = default)
+
+        /// <summary>
+        /// Keep as many tickets for a station offline as the provider's
+        /// offline profile says (Charging Tickets 0.4, §5): each of its limits,
+        /// good for its days from the start of this day in UTC - the same for
+        /// every app -, with the conditions the provider requires of the
+        /// account. Those taken back, as the provider's status list says, and
+        /// those over are deleted first, with their keys. Where the provider
+        /// holds the account to a number of open tickets, one is left free for
+        /// a start through the provider.
+        /// </summary>
+        public async Task<(IReadOnlyList<IssuedTicket> Kept, String? Error)> KeepOfflineTicketsAsync(CancellationToken CancellationToken = default)
+        {
+
+            await offlineLock.WaitAsync(CancellationToken);
+
+            try
+            {
+
+                var (standing, notAsked) = await StandingAtProviderAsync(CancellationToken);
+
+                if (provider is not ProviderAccount account)
+                    return ([], "This phone has no account at an e-mobility provider.");
+
+                if (standing is null)
+                    return (OfflineTickets(), notAsked);
+
+                var what = $"{account.Party} issues no tickets for a station offline";
+
+                if (standing.WhyNotActive is String notActive)
+                    return (OfflineTickets(), $"{what}: {notActive}");
+
+                if (!account.IsCertified)
+                    return (OfflineTickets(), $"{account.Party} let the account in, and certified no account key of this phone: {notAsked}");
+
+                if (standing.Offline is not OfflineProfile profile)
+                    return (OfflineTickets(), $"{what}: it names no offline profile.");
+
+                if (standing.KeyAlgorithm is not COSEAlgorithm algorithm)
+                    return (OfflineTickets(), $"{what}: {standing.WhyNoKey}");
+
+                if (standing.Conditions.WhyNotWritable is String unwritable)
+                    return (OfflineTickets(), $"{what}: {unwritable}.");
+
+                var (_, noStatus) = await TicketStatusOfAsync(account);
+
+                if (noStatus is not null)
+                    Log.Warning(noStatus, "provider", "offline");
+
+                DeleteTicketsOver();
+
+                var kept  = OfflineTickets().ToList();
+                var keep  = (Int32) profile.Keep;
+
+                if (standing.Limits.MaxOpenTickets is UInt32 open && open > 1 && open <= keep)
+                    keep = (Int32) open - 1;
+
+                var now   = TimeProvider.GetUtcNow();
+
+                while (kept.Count < keep)
+                {
+
+                    var (ticket, error) = await IssueAsync(account,
+                                                           standing,
+                                                           algorithm,
+                                                           "",
+                                                           profile.Limits,
+                                                           standing.Conditions,
+                                                           OfflineProfile.NotBefore(now),
+                                                           profile.NotAfter(now),
+                                                           Offline: true);
+
+                    if (ticket is null)
+                        return (kept, error);
+
+                    kept.Add(ticket);
+
+                }
+
+                return (kept, null);
+
+            }
+            finally
+            {
+                offlineLock.Release();
+            }
+
+        }
+
+        #endregion
+
+        #region TicketStatusFromProviderAsync(CancellationToken = default)
+
+        /// <summary>
+        /// The provider's status list of its tickets (Charging Tickets 0.4,
+        /// §10.3), signed by one of the ticket issuers it names: a ticket this
+        /// phone keeps that is on it was taken back - on another device of the
+        /// account, say -, and is deleted with its key.
+        /// </summary>
+        public async Task<(TicketStatusList? Status, String? Error)> TicketStatusFromProviderAsync(CancellationToken CancellationToken = default)
+        {
+
+            await offlineLock.WaitAsync(CancellationToken);
+
+            try
+            {
+
+                if (provider is not ProviderAccount account)
+                    return (null, "This phone has no account at an e-mobility provider.");
+
+                return await TicketStatusOfAsync(account);
+
+            }
+            finally
+            {
+                offlineLock.Release();
+            }
+
+        }
+
+        #endregion
+
+        #region StartAtStationAsync(Station, EVSEId, OperatorRoots = null, CancellationToken = default)
+
+        /// <summary>
+        /// Start charging with a ticket shown to the station itself (Charging
+        /// Tickets 0.4, §10.5 to §10.7): the phone's nonce answered with the
+        /// station's signed challenge - which has to name the EVSE -, then a
+        /// start request of version 2 naming that challenge, signed by the
+        /// ticket's key alone, sent with the ticket. The ticket is kept as
+        /// shown before it goes: it is shown once, whatever comes of it.
+        /// </summary>
+        /// <param name="Station">The station, over NFC or BLE.</param>
+        /// <param name="EVSEId">The EVSE the driver picked.</param>
+        /// <param name="OperatorRoots">The roots of operators this phone holds, to prove the station by - none, where it holds none: then it checks the challenge afterwards.</param>
+        /// <param name="CancellationToken">To stop.</param>
+        public async Task<(StationResult? Result, String? Error)> StartAtStationAsync(ITicketStation                          Station,
+                                                                                      String                                  EVSEId,
+                                                                                      IReadOnlyCollection<BCX509Certificate>? OperatorRoots      = null,
+                                                                                      CancellationToken                       CancellationToken  = default)
+        {
+
+            await offlineLock.WaitAsync(CancellationToken);
+
+            try
+            {
+
+                var now     = TimeProvider.GetUtcNow();
+                var kept    = OfflineTickets();
+                var ticket  = kept.Where         (ticket => ticket.NotBefore <= now).
+                                   FirstOrDefault(ticket => WhyNotAt(ticket, EVSEId) is null);
+
+                if (ticket is null)
+                    return (null, kept.Count == 0
+                                      ? "This phone keeps no ticket for a station offline: it fetches them while it is online."
+                                      : $"None of the tickets this phone keeps is good at {EVSEId} now.");
+
+                var nonce = RandomNumberGenerator.GetBytes(StationChallenge.Length);
+
+                var (challenge, notProven) = await ChallengeOfAsync(Station, nonce, EVSEId, OperatorRoots, now, CancellationToken);
+
+                if (challenge is null)
+                    return (null, notProven);
+
+                var request = StartRequests.Sign(StartRequests.StartPayloadAtStation(ticket.Ticket,
+                                                                                     EVSEId,
+                                                                                     now,
+                                                                                     RandomNumberGenerator.GetBytes(16),
+                                                                                     challenge.Challenge),
+                                                 StartRequests.StartContentType,
+                                                 ticket.TicketKey());
+
+                // Kept as shown before it goes: a ticket shown is not shown again,
+                // whether the station started on it or not.
+                var shown = ticket with { EVSEId = EVSEId, Start = request, Challenge = challenge.Signed };
+
+                if (!TryWriteOwnerOnly(TicketFile(ticket.Id), shown.ToStorageJSON(), out var notKept))
+                    return (null, $"The charging ticket {ticket.Id} could not be kept as shown, and was not shown: {notKept}");
+
+                var (answer, noAnswer) = await AnswerOfAsync(Station, StationTransfer.Map(ticket.Ticket, StationTransfer.Start, request), CancellationToken);
+
+                var result = new StationResult(shown, challenge, answer);
+
+                if (answer is null)
+                {
+                    Log.Warning($"The charging ticket {ticket.Id} was shown to the station {challenge.Station} for {EVSEId}, which gave no answer: {noAnswer}", "provider", "charging", "offline");
+                    return (result, $"The station gave no answer: {noAnswer} Whether it started, its meter's signed start value tells - or the bill.");
+                }
+
+                if (answer.Started)
+                    Log.Info($"The station {challenge.Station} started at {EVSEId} on the charging ticket {ticket.Id}{(challenge.Proven ? "" : ", a station not proven yet: its challenge is checked once its operator's root is known")}.",
+                             "provider", "charging", "offline");
+                else
+                    Log.Warning($"The station {challenge.Station} did not start at {EVSEId} on the charging ticket {ticket.Id}: {answer.Reason}{(answer.Text is not null ? $" ({answer.Text})" : "")}. The ticket is not shown again.",
+                                "provider", "charging", "offline");
+
+                return (result, null);
+
+            }
+            finally
+            {
+                offlineLock.Release();
+            }
+
+        }
+
+        #endregion
+
+        #region StopAtStationAsync(Station, TicketId, OperatorRoots = null, CancellationToken = default)
+
+        /// <summary>
+        /// Stop a charge started on a ticket shown to the station: a new
+        /// challenge of the station, which has to name the EVSE of the start,
+        /// and a stop request of version 2 naming it and the start request as
+        /// it was sent, signed by the ticket's key alone (Charging Tickets 0.4,
+        /// §10.6).
+        /// </summary>
+        /// <param name="Station">The station, over NFC or BLE.</param>
+        /// <param name="TicketId">The ticket the charge was started on.</param>
+        /// <param name="OperatorRoots">The roots of operators this phone holds.</param>
+        /// <param name="CancellationToken">To stop.</param>
+        public async Task<(StationResult? Result, String? Error)> StopAtStationAsync(ITicketStation                          Station,
+                                                                                     String                                  TicketId,
+                                                                                     IReadOnlyCollection<BCX509Certificate>? OperatorRoots      = null,
+                                                                                     CancellationToken                       CancellationToken  = default)
+        {
+
+            await offlineLock.WaitAsync(CancellationToken);
+
+            try
+            {
+
+                if (!TryReadTicket(TicketId, out var ticket, out var unreadable))
+                    return (null, unreadable);
+
+                if (!ticket.Offline || ticket.Start is null)
+                    return (null, $"The charging ticket {TicketId} was not shown to a station.");
+
+                if (ticket.Stop is not null)
+                    return (null, $"The charge on the charging ticket {TicketId} was stopped already.");
+
+                var now   = TimeProvider.GetUtcNow();
+                var nonce = RandomNumberGenerator.GetBytes(StationChallenge.Length);
+
+                var (challenge, notProven) = await ChallengeOfAsync(Station, nonce, ticket.EVSEId, OperatorRoots, now, CancellationToken);
+
+                if (challenge is null)
+                    return (null, notProven);
+
+                var request = StartRequests.Sign(StartRequests.StopPayloadAtStation(ticket.Ticket,
+                                                                                    ticket.Start,
+                                                                                    now,
+                                                                                    RandomNumberGenerator.GetBytes(16),
+                                                                                    challenge.Challenge),
+                                                 StartRequests.StopContentType,
+                                                 ticket.TicketKey());
+
+                var stopping = ticket with { Stop = request };
+
+                if (!TryWriteOwnerOnly(TicketFile(ticket.Id), stopping.ToStorageJSON(), out var notKept))
+                    return (null, $"The stop of the charge on the charging ticket {ticket.Id} could not be kept, and was not sent: {notKept}");
+
+                var (answer, noAnswer) = await AnswerOfAsync(Station, StationTransfer.Map(ticket.Ticket, StationTransfer.Stop, request), CancellationToken);
+
+                if (answer is null)
+                    return (new StationResult(stopping, challenge, null), $"The station gave no answer: {noAnswer} Whether it stopped, its meter's signed end value tells.");
+
+                Log.Info($"The station {challenge.Station} {(answer.Started ? "stopped" : $"did not stop ({answer.Reason})")} the charge at {ticket.EVSEId} on the charging ticket {ticket.Id}.",
+                         "provider", "charging", "offline");
+
+                return (new StationResult(stopping, challenge, answer), null);
+
+            }
+            finally
+            {
+                offlineLock.Release();
+            }
+
+        }
+
+        #endregion
+
+
+        #region (private) ChallengeOfAsync(Station, Nonce, EVSEId, OperatorRoots, Now, CancellationToken)
+
+        /// <summary>
+        /// The station's challenge to the given nonce, read, and naming the
+        /// given EVSE - or why not.
+        /// </summary>
+        private static async Task<(StationChallenge? Challenge, String? Error)> ChallengeOfAsync(ITicketStation                          Station,
+                                                                                                 Byte[]                                  Nonce,
+                                                                                                 String                                  EVSEId,
+                                                                                                 IReadOnlyCollection<BCX509Certificate>? OperatorRoots,
+                                                                                                 DateTimeOffset                          Now,
+                                                                                                 CancellationToken                       CancellationToken)
+        {
+
+            Byte[] signed;
+
+            try
+            {
+                signed = await Station.ChallengeAsync(Nonce, CancellationToken);
+            }
+            catch (Exception e) when (e is IOException or TimeoutException or InvalidOperationException)
+            {
+                return (null, $"The station gave no challenge: {e.Message}");
+            }
+
+            if (!StationChallenge.TryRead(signed, Nonce, OperatorRoots ?? [], Now, out var challenge, out var bad))
+                return (null, bad);
+
+            if (!challenge.Names(EVSEId))
+                return (null, $"The station {challenge.Station} names {String.Join(", ", challenge.EVSEs)} as its EVSEs, and not {EVSEId}: the ticket is not shown to it.");
+
+            return (challenge, null);
+
+        }
+
+        #endregion
+
+        #region (private) AnswerOfAsync(Station, Map, CancellationToken)
+
+        private static async Task<(StationAnswer? Answer, String? Error)> AnswerOfAsync(ITicketStation     Station,
+                                                                                        Byte[]             Map,
+                                                                                        CancellationToken  CancellationToken)
+        {
+
+            try
+            {
+
+                var bytes = await Station.SendAsync(Map, CancellationToken);
+
+                return StationAnswer.TryParse(bytes, out var answer, out var unreadable)
+                           ? (answer, null)
+                           : (null,   unreadable);
+
+            }
+            catch (Exception e) when (e is IOException or TimeoutException or InvalidOperationException or OperationCanceledException)
+            {
+                return (null, e.Message);
+            }
+
+        }
+
+        #endregion
+
+        #region (private) WhyNotAt(Ticket, EVSEId)
+
+        /// <summary>
+        /// Why the given ticket is no good at the given EVSE, as far as its id
+        /// tells: of the CPOs and EVSEs its conditions name. Its current and
+        /// the country of its location the station checks.
+        /// </summary>
+        private static String? WhyNotAt(IssuedTicket  Ticket,
+                                        String        EVSEId)
+        {
+
+            if (!COSESign.TryParse(Ticket.Ticket, out var message, out _) || message.Payload is null ||
+                !SharedTicket.TryDecode(message.Payload, out var decoded, out var error))
+                return $"The charging ticket {Ticket.Id} could not be read.";
+
+            static String Even(String Id)
+                => new (Id.Where(character => character is not ('*' or '-' or ' ')).Select(Char.ToUpperInvariant).ToArray());
+
+            var conditions = decoded.Conditions;
+
+            if (conditions?.EVSEs is IEnumerable<String> evses && !evses.Any(evse => Even(evse) == Even(EVSEId)))
+                return $"The charging ticket {Ticket.Id} charges at {String.Join(", ", evses)} alone.";
+
+            if (conditions?.CPOs is IEnumerable<String> cpos &&
+                !cpos.Any(cpo => Even(EVSEId).StartsWith(Even(cpo), StringComparison.Ordinal)))
+                return $"The charging ticket {Ticket.Id} charges with {String.Join(", ", cpos)} alone.";
+
+            return null;
+
+        }
+
+        #endregion
+
+        #region (private) TicketStatusOfAsync(Account)
+
+        private async Task<(TicketStatusList? Status, String? Error)> TicketStatusOfAsync(ProviderAccount Account)
+        {
+
+            var client        = ClientOf(Account);
+            var issuersAsked  = await client.TicketIssuersAsync();
+
+            if (!issuersAsked.Success || issuersAsked.JSON is not JObject issuersJSON)
+                return (null, $"{Account.Party} did not say its ticket issuers: {issuersAsked.Problem}");
+
+            if (issuersJSON.Value<String>("emsp") is String emsp && emsp != Account.Party)
+                return (null, $"{Account.Party} named its ticket issuers as those of {emsp}.");
+
+            var now      = TimeProvider.GetUtcNow();
+            var issuers  = new List<(AsymmetricKeyParameter Key, COSEAlgorithm Algorithm, Byte[] KeyId)>();
+
+            foreach (var issuer in issuersJSON["issuers"] as JArray ?? [])
+            {
+
+                if (issuer.Value<String>("pem") is not { Length: > 0 } pem)
+                    continue;
+
+                try
+                {
+
+                    using var certificate = X509Certificate2.CreateFromPem(pem);
+
+                    // Believed until its notAfter, and not after.
+                    if (certificate.NotAfter.ToUniversalTime() <= now.UtcDateTime)
+                        continue;
+
+                    if (SigningKey.TryPublicKeyOf(certificate, out var algorithm, out var key, out _))
+                        issuers.Add((key, algorithm.Value, SHA256.HashData(certificate.RawData)));
+
+                }
+                catch (CryptographicException)
+                {
+                    // Not a certificate: no issuer.
+                }
+
+            }
+
+            if (issuers.Count == 0)
+                return (null, $"{Account.Party} named no ticket issuer this phone can check a status list by.");
+
+            var statusAsked = await client.TicketStatusAsync();
+
+            if (!statusAsked.Success || statusAsked.Body is not { Length: > 0 } signed)
+                return (null, $"{Account.Party} gave no status list of its tickets: {statusAsked.Problem}");
+
+            if (!TicketStatusList.TryVerify(signed, issuers, out var list, out var notVerified))
+                return (null, $"The status list of {Account.Party} does not hold: {notVerified}");
+
+            if (list.EMSP != Account.Party)
+                return (null, $"The status list {Account.Party} gave is of {list.EMSP}.");
+
+            if (list.NotAfter <= now)
+                return (null, $"The status list {Account.Party} gave was over at {list.NotAfter:o}.");
+
+            if (ticketStatus is null || list.IssuedAt >= ticketStatus.IssuedAt)
+                ticketStatus = list;
+
+            foreach (var ticket in KeptTickets().Where(ticket => ticket.Party == Account.Party && !ticket.IsUsed && list.IsRevoked(Convert.FromHexString(ticket.Id))))
+                DeleteTicket(ticket, $"it was taken back at {Account.Party}, as its status list of {list.IssuedAt:o} says");
+
+            return (list, null);
+
+        }
+
+        #endregion
+
+        #region (private) KeptTickets() / DeleteTicket(Ticket, Why) / DeleteTicketsOver()
+
+        /// <summary>
+        /// Every ticket this phone keeps a file of, as it reads.
+        /// </summary>
+        private IEnumerable<IssuedTicket> KeptTickets()
+        {
+
+            if (!Directory.Exists(ProviderTicketsPath))
+                yield break;
+
+            foreach (var file in Directory.EnumerateFiles(ProviderTicketsPath, "*.json"))
+            {
+
+                IssuedTicket? ticket = null;
+
+                try
+                {
+                    if (!IssuedTicket.TryParseStorage(JObject.Parse(File.ReadAllText(file)), out ticket, out var error))
+                        Log.Warning(error, "provider");
+                }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException)
+                {
+                    Log.Warning($"The charging ticket in '{file}' could not be read: {e.Message}", "provider");
+                }
+
+                if (ticket is not null)
+                    yield return ticket;
+
+            }
+
+        }
+
+        /// <summary>
+        /// A ticket kept for a station offline and not shown, deleted with its
+        /// key: it charges nowhere any more.
+        /// </summary>
+        private void DeleteTicket(IssuedTicket  Ticket,
+                                  String        Why)
+        {
+
+            try
+            {
+                File.Delete(TicketFile(Ticket.Id));
+                Log.Notice($"The charging ticket {Ticket.Id} is deleted with its key: {Why}.", "provider", "offline");
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                Log.Warning($"The charging ticket {Ticket.Id} could not be deleted, though {Why}: {e.Message}", "provider", "offline");
+            }
+
+        }
+
+        /// <summary>
+        /// The tickets kept for a station offline that are over without having
+        /// been shown, deleted with their keys.
+        /// </summary>
+        private void DeleteTicketsOver()
+        {
+
+            var now = TimeProvider.GetUtcNow();
+
+            foreach (var ticket in KeptTickets().Where(ticket => ticket.Offline && !ticket.IsUsed && ticket.NotAfter <= now))
+                DeleteTicket(ticket, $"it was over at {ticket.NotAfter:o}");
+
+        }
+
+        #endregion
+
+        #region (private) OfflineJSON()
+
+        /// <summary>
+        /// The tickets kept for a station offline, as the provider's page shows
+        /// them: the profile, how many are kept, and the status list checked.
+        /// </summary>
+        private JObject? OfflineJSON(ProviderStanding? Standing)
+        {
+
+            if (provider is null)
+                return null;
+
+            var status = ticketStatus;
+
+            return new JObject(
+                       new JProperty("profile",  Standing?.Offline?.ToJSON()),
+                       new JProperty("kept",     OfflineTickets().Count),
+                       new JProperty("status",   status is null
+                                                     ? null
+                                                     : new JObject(
+                                                           new JProperty("issuedAt",  status.IssuedAt.ToString("o")),
+                                                           new JProperty("notAfter",  status.NotAfter.ToString("o")),
+                                                           new JProperty("revoked",   status.Revoked.Count)
+                                                       ))
+                   );
+
+        }
+
+        #endregion
+
+    }
+
+}

@@ -453,6 +453,28 @@ export interface ProviderStanding {
     receivedAt:  string;
 }
 
+/**
+ * The tickets the provider lets a phone keep for a station offline: what
+ * each names, for how many days from the start of the day in UTC, and how
+ * many.
+ */
+export interface OfflineProfile {
+    limits:        { kWh?: number; minutes?: number; kW?: number };
+    validityDays:  number;
+    count:         number;
+    notBefore:     string;
+}
+
+/** The tickets this phone keeps for a station offline, and the status list it checked. */
+export interface ProviderOffline {
+    /** As the provider says it - null where it says none. */
+    profile:  OfflineProfile | null;
+    /** How many are kept, not shown to a station yet. */
+    kept:     number;
+    /** The newest status list of the provider's tickets checked - null where none was. */
+    status:   { issuedAt: string; notAfter: string; revoked: number } | null;
+}
+
 /** The account at the e-mobility provider, or none. */
 export interface ProviderSettings {
     message?:        string;
@@ -460,6 +482,8 @@ export interface ProviderSettings {
     account:         ProviderAccount | null;
     /** Where it stands there - null where the provider was not asked yet. */
     standing:        ProviderStanding | null;
+    /** The tickets kept for a station offline - null where there is no account. */
+    offline?:        ProviderOffline | null;
     /** How long a ticket of this phone is good for, in minutes. */
     ticketValidity:  number;
     directory:       string;
@@ -839,7 +863,8 @@ export const api = {
         get:          ()                                                              => request<ProviderSettings>('GET',  '/provider'),
         signUp:       (account: { url: string; username: string; email: string })     => request<ProviderSettings>('POST', '/provider/signup', account),
         signIn:       (account: { url: string; username: string; password: string })  => request<ProviderSettings>('POST', '/provider/signin', account),
-        forget:       ()                                                              => request<ProviderSettings>('POST', '/provider/forget', {})
+        forget:       ()                                                              => request<ProviderSettings>('POST', '/provider/forget', {}),
+        keepOffline:  ()                                                              => request<ProviderSettings>('POST', '/provider/offline-tickets', {})
     },
 
     roamingNetwork: {

@@ -262,10 +262,13 @@ namespace cloud.charging.open.Smartphone.Provider
     /// <param name="TicketKeyPEM">Its key, PKCS#8, of the composite of ML-DSA-44 and Ed25519 or on P-256.</param>
     /// <param name="KeyThumbprint">The SHA-256 of the SubjectPublicKeyInfo of its key, hex.</param>
     /// <param name="IssuerFingerprint">The SHA-256 of the certificate of the provider's ticket issuer, hex.</param>
-    /// <param name="EVSEId">The EVSE it was asked for.</param>
+    /// <param name="EVSEId">The EVSE it was asked for - empty for a ticket kept for a station offline, which is asked for no EVSE.</param>
     /// <param name="IssuedAt">When the provider issued it.</param>
     /// <param name="Start">The start request made with it, as the provider countersigned it.</param>
     /// <param name="Stop">The stop request made with it, as the provider countersigned it.</param>
+    /// <param name="Limits">The limits it names.</param>
+    /// <param name="Offline">Whether it was kept for a station offline (Charging Tickets 0.4, §10): good for days, and shown to the station itself.</param>
+    /// <param name="Challenge">The challenge of the station it was shown to, a COSE_Sign1 of the station key: checked afterwards, where it could not be then.</param>
     public sealed record IssuedTicket(String          Id,
                                       String          Party,
                                       DateTimeOffset  NotBefore,
@@ -278,8 +281,17 @@ namespace cloud.charging.open.Smartphone.Provider
                                       DateTimeOffset  IssuedAt,
                                       Byte[]?         Start  = null,
                                       Byte[]?         Stop   = null,
-                                      TicketLimits?   Limits = null)
+                                      TicketLimits?   Limits     = null,
+                                      Boolean         Offline    = false,
+                                      Byte[]?         Challenge  = null)
     {
+
+        /// <summary>
+        /// Whether it was shown to a station, or sent to the provider: a
+        /// ticket is used once, whatever came of it.
+        /// </summary>
+        public Boolean IsUsed
+            => Start is not null;
 
         /// <summary>
         /// What a charging session keeps of it - nothing secret.
@@ -310,6 +322,12 @@ namespace cloud.charging.open.Smartphone.Provider
                            new JProperty("evseId",             EVSEId),
                            new JProperty("issuedAt",           IssuedAt.ToString("o"))
                        );
+
+            if (Offline)
+                json.Add(new JProperty("offline", true));
+
+            if (Challenge is not null)
+                json.Add(new JProperty("challenge", Convert.ToBase64String(Challenge)));
 
             if (Start is not null)
                 json.Add(new JProperty("start", Convert.ToBase64String(Start)));
@@ -349,11 +367,13 @@ namespace cloud.charging.open.Smartphone.Provider
                                           Text ("ticketKey"),
                                           Text ("keyThumbprint"),
                                           Text ("issuerFingerprint"),
-                                          Text ("evseId"),
+                                          JSON.Value<String>("evseId") ?? "",
                                           Time ("issuedAt"),
                                           Bytes("start"),
                                           Bytes("stop"),
-                                          TicketLimits.TryParseStorage(JSON["limits"]));
+                                          TicketLimits.TryParseStorage(JSON["limits"]),
+                                          JSON.Value<Boolean?>("offline") ?? false,
+                                          Bytes("challenge"));
 
                 // A key that is the ticket's, or none: it is what proves it.
                 if (Ticket.TicketKey().Thumbprint != Ticket.KeyThumbprint)

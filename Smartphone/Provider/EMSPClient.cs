@@ -35,10 +35,16 @@ namespace cloud.charging.open.Smartphone.Provider
     /// What an e-mobility provider answered: its status code, the JSON of its
     /// answer - or why there is none.
     /// </summary>
+    /// <param name="Success">Whether it answered with success.</param>
+    /// <param name="Status">Its status code, or 0 where it could not be reached.</param>
+    /// <param name="JSON">The JSON of its answer, where it was JSON.</param>
+    /// <param name="Error">Why there is no answer.</param>
+    /// <param name="Body">The bytes of its answer as they came - what is not JSON, as a status list.</param>
     public sealed record EMSPAnswer(Boolean   Success,
                                     Int32     Status,
                                     JObject?  JSON,
-                                    String?   Error)
+                                    String?   Error,
+                                    Byte[]?   Body  = null)
     {
 
         /// <summary>
@@ -197,6 +203,28 @@ namespace cloud.charging.open.Smartphone.Provider
         public Task<EMSPAnswer> TicketsAsync()
 
             => SignedInAsync(HTTPMethod.GET, "api/v1/tickets", null);
+
+        #endregion
+
+        #region TicketIssuersAsync() / TicketStatusAsync()
+
+        /// <summary>
+        /// GET /api/v1/tickets/issuers: the ticket issuers of the provider, the
+        /// one that signs now among them - asked for without the account, as
+        /// anybody may: they are public keys (Charging Tickets 0.4, §10.2).
+        /// </summary>
+        public async Task<EMSPAnswer> TicketIssuersAsync()
+
+            => (await SendAsync(HTTPMethod.GET, "api/v1/tickets/issuers", null, null)).Answer;
+
+        /// <summary>
+        /// GET /api/v1/tickets/status: the status list of the provider's
+        /// tickets, a COSE_Sign as application/cose, in the answer's bytes -
+        /// asked for without the account, as anybody may: it is signed.
+        /// </summary>
+        public async Task<EMSPAnswer> TicketStatusAsync()
+
+            => (await SendAsync(HTTPMethod.GET, "api/v1/tickets/status", null, null, "application/cose")).Answer;
 
         #endregion
 
@@ -379,7 +407,8 @@ namespace cloud.charging.open.Smartphone.Provider
         private async Task<(EMSPAnswer Answer, String? SetCookies)> SendAsync(HTTPMethod  Method,
                                                                               String      Path,
                                                                               JObject?    Body,
-                                                                              String?     Cookies)
+                                                                              String?     Cookies,
+                                                                              String?     Accept  = null)
         {
 
             try
@@ -387,7 +416,9 @@ namespace cloud.charging.open.Smartphone.Provider
 
                 var server   = org.GraphDefined.Vanaheimr.Hermod.HTTP.URL.Parse($"{url.Scheme}://{url.Authority}");
                 var path     = HTTPPath.Parse(url.AbsolutePath + Path);
-                var accept   = AcceptTypes.FromHTTPContentTypes(HTTPContentType.Application.JSON_UTF8);
+                var accept   = AcceptTypes.FromHTTPContentTypes(Accept is not null && HTTPContentType.TryParse(Accept, out var asked)
+                                                                    ? asked
+                                                                    : HTTPContentType.Application.JSON_UTF8);
 
                 Action<HTTPRequest.Builder>? withCookies = Cookies is not null
                                                                ? builder => builder.SetHeaderField("Cookie", Cookies)
@@ -434,7 +465,7 @@ namespace cloud.charging.open.Smartphone.Provider
                 if (status == 0)
                     return (new EMSPAnswer(false, 0, null, $"{url} could not be reached: {text}"), null);
 
-                return (new EMSPAnswer(response.HTTPStatusCode.IsSuccessful, status, json, null), CookiesOf(response));
+                return (new EMSPAnswer(response.HTTPStatusCode.IsSuccessful, status, json, null, response.HTTPBody), CookiesOf(response));
 
             }
             catch (Exception e)

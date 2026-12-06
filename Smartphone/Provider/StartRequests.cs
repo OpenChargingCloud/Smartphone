@@ -78,6 +78,12 @@ namespace cloud.charging.open.Smartphone.Provider
         /// <summary>The version of both payloads.</summary>
         public const Int32   Version           = 1;
 
+        /// <summary>
+        /// The version of a start or stop request to a station offline: with
+        /// the station's challenge, and countersigned by nobody.
+        /// </summary>
+        public const Int32   StationVersion    = 2;
+
         /// <summary>The content type of a start request, in the body's protected header.</summary>
         public const String  StartContentType  = "application/start-request+cbor";
 
@@ -177,6 +183,70 @@ namespace cloud.charging.open.Smartphone.Provider
                    new (CBORValue.FromText("start"),   CBORValue.FromBytes(Digest(Start))),
                    new (CBORValue.FromText("at"),      CBORValue.FromInt64(At.ToUnixTimeSeconds())),
                    new (CBORValue.FromText("nonce"),   CBORValue.FromBytes(Nonce))
+               ]).ToByteArray(CBORWriterOptions.Canonical);
+
+        #endregion
+
+        #region StartPayloadAtStation(Ticket, EVSEId, At, Nonce, Challenge)
+
+        /// <summary>
+        /// The payload of a start request of version 2, to a station offline,
+        /// as deterministic CBOR: { "typ", "v": 2, "ticket", "evse", "at",
+        /// "nonce", "challenge" } - the challenge the station just gave, which
+        /// makes it one this station asked for and of no use anywhere else.
+        /// Its "at" is told, not checked: a station offline does not hold it
+        /// against its clock (Charging Tickets 0.4, §10.6).
+        /// </summary>
+        /// <param name="Ticket">The ticket as the provider issued it.</param>
+        /// <param name="EVSEId">The EVSE, one of those the station signed in its challenge.</param>
+        /// <param name="At">When the driver asked, by the phone's clock.</param>
+        /// <param name="Nonce">16 random bytes.</param>
+        /// <param name="Challenge">The station's challenge, 16 bytes.</param>
+        public static Byte[] StartPayloadAtStation(Byte[]          Ticket,
+                                                   String          EVSEId,
+                                                   DateTimeOffset  At,
+                                                   Byte[]          Nonce,
+                                                   Byte[]          Challenge)
+
+            => CBORValue.FromMap([
+                   new (CBORValue.FromText("typ"),        CBORValue.FromText(StartType)),
+                   new (CBORValue.FromText("v"),          CBORValue.FromInt64(StationVersion)),
+                   new (CBORValue.FromText("ticket"),     CBORValue.FromBytes(Digest(Ticket))),
+                   new (CBORValue.FromText("evse"),       CBORValue.FromText(EVSEId)),
+                   new (CBORValue.FromText("at"),         CBORValue.FromInt64(At.ToUnixTimeSeconds())),
+                   new (CBORValue.FromText("nonce"),      CBORValue.FromBytes(Nonce)),
+                   new (CBORValue.FromText("challenge"),  CBORValue.FromBytes(Challenge))
+               ]).ToByteArray(CBORWriterOptions.Canonical);
+
+        #endregion
+
+        #region StopPayloadAtStation(Ticket, Start, At, Nonce, Challenge)
+
+        /// <summary>
+        /// The payload of a stop request of version 2, to a station offline:
+        /// { "typ", "v": 2, "ticket", "start", "at", "nonce", "challenge" } -
+        /// its "start" the SHA-256 of the start request of version 2 as it was
+        /// sent, as nobody countersigns a start offline.
+        /// </summary>
+        /// <param name="Ticket">The ticket as the provider issued it.</param>
+        /// <param name="Start">The start request of version 2, as it was sent to the station.</param>
+        /// <param name="At">When the driver asked, by the phone's clock.</param>
+        /// <param name="Nonce">16 random bytes.</param>
+        /// <param name="Challenge">The station's new challenge, 16 bytes.</param>
+        public static Byte[] StopPayloadAtStation(Byte[]          Ticket,
+                                                  Byte[]          Start,
+                                                  DateTimeOffset  At,
+                                                  Byte[]          Nonce,
+                                                  Byte[]          Challenge)
+
+            => CBORValue.FromMap([
+                   new (CBORValue.FromText("typ"),        CBORValue.FromText(StopType)),
+                   new (CBORValue.FromText("v"),          CBORValue.FromInt64(StationVersion)),
+                   new (CBORValue.FromText("ticket"),     CBORValue.FromBytes(Digest(Ticket))),
+                   new (CBORValue.FromText("start"),      CBORValue.FromBytes(Digest(Start))),
+                   new (CBORValue.FromText("at"),         CBORValue.FromInt64(At.ToUnixTimeSeconds())),
+                   new (CBORValue.FromText("nonce"),      CBORValue.FromBytes(Nonce)),
+                   new (CBORValue.FromText("challenge"),  CBORValue.FromBytes(Challenge))
                ]).ToByteArray(CBORWriterOptions.Canonical);
 
         #endregion

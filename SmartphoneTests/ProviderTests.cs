@@ -55,7 +55,7 @@ namespace cloud.charging.open.Smartphone.Tests
     /// session, as the provider's web interface is, and anew where it is over;
     /// and the session as the provider reports it, once it does.
     /// </summary>
-    public class ProviderTests
+    public partial class ProviderTests
     {
 
         #region Data
