@@ -1,5 +1,5 @@
 import { api, type ChargingSession, type ChargingSessions } from '../api/client';
-import { dayAndTime, duration, money, sessionStatusClass, sessionStatusWord, withUnit } from '../charging/words';
+import { costWords, dayAndTime, duration, sessionStatusClass, sessionStatusWord, withUnit } from '../charging/words';
 import { toURL } from '@node/basePath';
 import type { Page } from '@node/router';
 import { reloadButton, shell } from '@node/shell';
@@ -75,7 +75,7 @@ export const historyPage: Page = {
                                         <td><span class="session-status ${sessionStatusClass(session.status)}">${sessionStatusWord(session.status)}</span></td>
                                         <td class="number">${withUnit(session.energyKWh, 'kWh', 2)}</td>
                                         <td class="number">${duration(session.durationSeconds)}</td>
-                                        <td class="number">${money(session.cost.amount, session.cost.currency)}</td>
+                                        <td class="number">${costWords(session.cost)}</td>
                                     </tr>
                                 `)}
                             </tbody>

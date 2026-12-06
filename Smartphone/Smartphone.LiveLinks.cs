@@ -765,6 +765,9 @@ namespace cloud.charging.open.Smartphone
             if (session.LiveLink is not LiveLinkFollow follow)
                 return ChargingDispute.Refused(ChargingRefusal.Conflict, $"The charging session '{Id}' was not started at the web payment page of the operator of its station: this phone disputes nothing of it there.");
 
+            if (session.AtStation is not null)
+                return ChargingDispute.Refused(ChargingRefusal.Conflict, $"The charging session '{Id}' was started on a ticket shown to the station: it is disputed with its bill, at {session.Ticket?.Party ?? "the e-mobility provider"}.");
+
             if (DisputeLink is not null && !TryLinkURL(DisputeLink, out _))
                 return ChargingDispute.Refused(ChargingRefusal.Invalid, $"'{DisputeLink}' is no dispute link: it is the https URL the web payment page gave to dispute the session with.");
 
@@ -1029,7 +1032,10 @@ namespace cloud.charging.open.Smartphone
             lock (liveLinksLock)
             {
 
-                if (!followsLiveLinks || Session.LiveLink is null || liveLinkFollowers.ContainsKey(Session.Id))
+                // A session at a station offline is followed over BLE, while the
+                // phone is in reach of it (FollowStationAsync): it has no live
+                // link to fetch.
+                if (!followsLiveLinks || Session.LiveLink is null || Session.AtStation is not null || liveLinkFollowers.ContainsKey(Session.Id))
                     return;
 
                 var stop = new CancellationTokenSource();
@@ -1286,13 +1292,17 @@ namespace cloud.charging.open.Smartphone
 
             // Where the page gave no dispute link, that is said once it is
             // known whether its station was stopped (DisputePendingAsync).
-            var disputes = follow.DisputeLink is not null
-                               ? "It disputes the session through the dispute link of the web payment page of its operator."
-                               : "";
+            var disputes = session.AtStation is not null
+                               ? $"Its bill is to be disputed at {session.Ticket?.Party ?? "the e-mobility provider"}."
+                               : follow.DisputeLink is not null
+                                     ? "It disputes the session through the dispute link of the web payment page of its operator."
+                                     : "";
 
             // How its station is stopped, where one of its values before the
             // end is a wrong one.
-            var stops    = follow.PassedOnBy is String passedOnBy
+            var stops    = session.AtStation is not null
+                               ? "It stops the charge at the station while it is in reach. "
+                               : follow.PassedOnBy is String passedOnBy
                                ? $"It stops the station through {passedOnBy}. "
                                : follow.StopLink is not null
                                      ? "It stops the station through the stop link of the web payment page of its operator. "

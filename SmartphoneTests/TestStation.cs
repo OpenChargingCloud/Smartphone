@@ -18,6 +18,8 @@
 #region Usings
 
 using System.Collections.Concurrent;
+using System.Runtime.CompilerServices;
+using System.Threading.Channels;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 
@@ -60,6 +62,7 @@ namespace cloud.charging.open.Smartphone.Tests
         private readonly ConcurrentDictionary<String, Byte[]>  started  = new();
         private readonly ConcurrentBag<String>                 stopped  = [];
         private readonly ConcurrentBag<String>                 ended    = [];
+        private readonly Channel<Byte[]>                       meter    = Channel.CreateUnbounded<Byte[]>();
 
         #endregion
 
@@ -124,6 +127,39 @@ namespace cloud.charging.open.Smartphone.Tests
 
         #endregion
 
+
+        #region Indicate(SignedValue) / OutOfReach(Problem = null)
+
+        /// <summary>
+        /// A signed value of its meter, indicated to the phone.
+        /// </summary>
+        public void Indicate(String SignedValue)
+            => meter.Writer.TryWrite(StationMeterValue.ToBytes(SignedValue));
+
+        /// <summary>
+        /// Something indicated that is no signed value.
+        /// </summary>
+        public void IndicateBytes(Byte[] Bytes)
+            => meter.Writer.TryWrite(Bytes);
+
+        /// <summary>
+        /// The phone out of reach: nothing indicated any more - the connection
+        /// lost, where a problem is given.
+        /// </summary>
+        public void OutOfReach(String? Problem = null)
+            => meter.Writer.TryComplete(Problem is not null ? new IOException(Problem) : null);
+
+        #endregion
+
+        #region MeterValuesAsync(CancellationToken = default)
+
+        public async IAsyncEnumerable<Byte[]> MeterValuesAsync([EnumeratorCancellation] CancellationToken CancellationToken = default)
+        {
+            await foreach (var value in meter.Reader.ReadAllAsync(CancellationToken))
+                yield return value;
+        }
+
+        #endregion
 
         #region End(TicketId)
 

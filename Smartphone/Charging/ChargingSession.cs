@@ -103,6 +103,16 @@ namespace cloud.charging.open.Smartphone.Charging
     /// say so yet; and stopped at once where one of its signed values is a
     /// wrong one - its station through the provider.
     /// </para>
+    /// <para>
+    /// One started on a ticket shown to the station itself, offline
+    /// (<see cref="AtStation"/>), is what the station's meter signs: charging
+    /// from the station's answer on, its signed values those the station
+    /// indicated while the phone was in reach, each checked as one of a live
+    /// link is - its identification ("ID") the ticket's id -, and finished
+    /// once its meter signed the end. Stopped at the station alone, over NFC
+    /// or BLE. Nothing simulated: what the station did not indicate, its bill
+    /// tells.
+    /// </para>
     /// </remarks>
     public sealed record ChargingSession(String           Id,
                                          String           LocationId,
@@ -127,7 +137,8 @@ namespace cloud.charging.open.Smartphone.Charging
                                          ProviderReport?           Report    = null,
                                          SessionEvidence?          Evidence  = null,
                                          LiveLinkFollow?           LiveLink  = null,
-                                         SessionTariff?            Tariff    = null)
+                                         SessionTariff?            Tariff    = null,
+                                         StationStart?             AtStation = null)
     {
 
         #region Data
@@ -262,7 +273,8 @@ namespace cloud.charging.open.Smartphone.Charging
                                  ? liveLink.StopAccepted
                                        ? ChargingSessionStatus.Stopped
                                        : ChargingSessionStatus.Finished
-                                 : liveLink.Updates > 0
+                                 // The station said it started: charging.
+                                 : liveLink.Updates > 0 || AtStation is not null
                                        ? ChargingSessionStatus.Charging
                                        : ChargingSessionStatus.Starting;
 
@@ -449,6 +461,10 @@ namespace cloud.charging.open.Smartphone.Charging
 
             if (Report is not null)
                 json.Add(new JProperty("reported", Report.Cost is not null));
+
+            // At a station the map does not know: what it costs, its bill says.
+            if (AtStation is { PriceKnown: false } && cost is null)
+                json.Add(new JProperty("known", false));
 
             if (cost is not null)
             {
@@ -661,6 +677,12 @@ namespace cloud.charging.open.Smartphone.Charging
             if (since is DateTimeOffset first)
                 json.Add(new JProperty("chargingSince", first.ToString("o")));
 
+            if (AtStation is not null)
+                json.Add(new JProperty("station", AtStation.ToJSON()));
+
+            if (Ticket is not null)
+                json.Add(new JProperty("ticket", Ticket.ToJSON()));
+
             if (status == ChargingSessionStatus.Stopped && (StoppedBy ?? (LiveLink.Refused ? null : LiveLink.Stop?.RequestedBy)) is String stoppedBy)
                 json.Add(new JProperty("stoppedBy", stoppedBy));
 
@@ -725,6 +747,9 @@ namespace cloud.charging.open.Smartphone.Charging
             if (Tariff is not null)
                 json.Add(new JProperty("tariff", Tariff.ToJSON()));
 
+            if (AtStation is not null)
+                json.Add(new JProperty("atStation", AtStation.ToJSON()));
+
             return json;
 
         }
@@ -747,6 +772,12 @@ namespace cloud.charging.open.Smartphone.Charging
                 Decimal Number(String Name)   => JSON[Name] is JToken token && token.Type is JTokenType.Integer or JTokenType.Float ? token.AsDecimal() : throw new FormatException($"'{Name}' is no number.");
                 DateTimeOffset Time(String Name) => DateTimeOffset.Parse(Text(Name), System.Globalization.CultureInfo.InvariantCulture);
 
+                // At a station the map does not know, its EVSE is known by its
+                // id alone: no standard, no power type, no power - and no price.
+                var atStation = StationStart.TryParse(JSON["atStation"]);
+
+                String OfEVSE(String Name) => atStation is not null ? JSON.Value<String>(Name) ?? "" : Text(Name);
+
                 Session = new ChargingSession(
                               Text  ("id"),
                               Text  ("locationId"),
@@ -756,11 +787,11 @@ namespace cloud.charging.open.Smartphone.Charging
                               JSON.Value<String>("operator") ?? "",
                               Text  ("evseUid"),
                               Text  ("evseId"),
-                              Text  ("standard"),
-                              Text  ("powerType"),
+                              OfEVSE("standard"),
+                              OfEVSE("powerType"),
                               Number("maxPowerKW"),
                               Number("pricePerKWh"),
-                              Text  ("currency"),
+                              OfEVSE("currency"),
                               Number("targetEnergyKWh"),
                               Time  ("startedAt"),
                               Text  ("startedBy"),
@@ -771,10 +802,11 @@ namespace cloud.charging.open.Smartphone.Charging
                               ProviderReport.         TryParseStorage(JSON["report"]),
                               SessionEvidence.        TryParse(JSON["evidence"]),
                               LiveLinkFollow.         TryParse(JSON["liveLink"]),
-                              SessionTariff.          TryParse(JSON["tariff"])
+                              SessionTariff.          TryParse(JSON["tariff"]),
+                              atStation
                           );
 
-                if (Session.MaxPowerKW <= 0 || Session.TargetEnergyKWh <= 0)
+                if ((Session.MaxPowerKW <= 0 && atStation is null) || Session.TargetEnergyKWh <= 0)
                     throw new FormatException("its power and its target are more than nothing.");
 
                 return true;

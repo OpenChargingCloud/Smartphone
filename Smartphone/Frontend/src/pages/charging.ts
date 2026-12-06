@@ -1,6 +1,6 @@
 import { api, type ChargingSession, type ChargingSessions } from '../api/client';
 import { auth } from '../auth';
-import { clock, duration, money, reportedInWords, sessionStatusClass, sessionStatusWord, withUnit } from '../charging/words';
+import { clock, costWords, duration, reportedInWords, sessionStatusClass, sessionStatusWord, withUnit } from '../charging/words';
 import { standardWord } from '../map/stations';
 import { toURL } from '@node/basePath';
 import type { Page } from '@node/router';
@@ -124,7 +124,7 @@ export const chargingPage: Page = {
                             <div><span class="figure">${withUnit(session.powerKW, 'kW')}</span><span class="small muted">now</span></div>
                         ` : nothing}
                         <div><span class="figure">${duration(session.durationSeconds)}</span><span class="small muted">since ${clock(session.chargingSince ?? session.startedAt)}</span></div>
-                        <div><span class="figure">${money(session.cost.amount, session.cost.currency)}</span><span class="small muted">so far</span></div>
+                        <div><span class="figure">${costWords(session.cost)}</span><span class="small muted">so far</span></div>
                     </div>
 
                     ${session.progressPercent !== undefined && session.targetEnergyKWh !== undefined && session.fullAt !== undefined ? html`

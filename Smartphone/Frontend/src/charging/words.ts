@@ -1,4 +1,4 @@
-import type { ChargingSession, ChargingSessionStatus, LimitValue, LiveLinkFollow, LiveLinkStartCheck } from '../api/client';
+import type { ChargingSession, ChargingSessionStatus, LimitValue, LiveLinkFollow, LiveLinkStartCheck, SessionCost, StationStart } from '../api/client';
 
 /**
  * How a charging session is said on the pages that show one: its figures
@@ -10,6 +10,14 @@ import type { ChargingSession, ChargingSessionStatus, LimitValue, LiveLinkFollow
 /** A figure with its unit, in the browser's language: "11.2 kWh". */
 export function withUnit(Value: number, Unit: string, Digits = 1): string {
     return `${Value.toLocaleString(undefined, { minimumFractionDigits: Digits, maximumFractionDigits: Digits })} ${Unit}`;
+}
+
+
+/** What a session costs, as the pages say it: its amount - or that it is not known, where its bill says it. */
+export function costWords(Cost: SessionCost): string {
+    return Cost.known === false
+               ? 'not known'
+               : money(Cost.amount, Cost.currency);
 }
 
 
@@ -131,6 +139,9 @@ export function liveLinkInWords(Session: ChargingSession): string {
     if (link === undefined)
         return '';
 
+    if (Session.station !== undefined)
+        return stationInWords(Session, Session.station, link);
+
     if (link.refused)
         return `This phone stopped it: ${link.wrong !== null ? 'a signed meter value after its start' : 'its signed start meter value'} is a wrong one. ` +
                `${(link.wrong ?? link.start)?.error ?? ''} ${stationStopInWords(link)} ${disputeInWords(link)}`;
@@ -164,6 +175,43 @@ export function liveLinkInWords(Session: ChargingSession): string {
                         : '';
 
     return `${how} ${what}${limit} ${startInWords(link.start)}${valuesInWords(link)}${end}${dispute}`;
+
+}
+
+
+/**
+ * What a session started on a ticket shown to the station itself says, in a
+ * line or two: that it is stopped there; what the station indicated of its
+ * meter's signed values, and how they held - or that this phone stopped it,
+ * one of them a wrong one -; and what it costs, where the map does not know
+ * the station.
+ */
+function stationInWords(Session: ChargingSession, Station: StationStart, Link: LiveLinkFollow): string {
+
+    const party  = Session.ticket?.party ?? 'the e-mobility provider';
+    const how    = `Started on its charging ticket at the station ${Station.station}, offline${Station.proven ? '' : ' - a station not proven by a root of its operator yet'}, and stopped there alone.`;
+
+    if (Link.refused)
+        return `${how} This phone stopped it: ${Link.wrong !== null ? 'a signed meter value after its start' : 'its signed start meter value'} is a wrong one. ` +
+               `${(Link.wrong ?? Link.start)?.error ?? ''} It stops the charge at the station while it is in reach; its bill is to be disputed at ${party}.`;
+
+    const what   = Link.endedBecause !== null
+                       ? `It is over: ${Link.endedBecause}`
+                       : Link.updates === 0
+                             ? 'The station indicated no signed value of its meter yet: it does while the phone is in reach, over BLE.'
+                             : `${Link.updates} signed value${Link.updates === 1 ? '' : 's'} came from the station, the last at ${clock(Link.lastUpdateAt ?? '')}.`;
+
+    const end    = Link.end?.holds === null
+                       ? ` Its signed end value could not be checked: ${Link.end.error ?? ''}`
+                       : Link.end?.holds === false
+                             ? ` Its signed end value is a wrong one: its bill is to be disputed at ${party}.`
+                             : '';
+
+    const price  = Station.priceKnown
+                       ? ''
+                       : ' The map does not know the station: what it costs, its bill says.';
+
+    return `${how} ${what} ${startInWords(Link.start)}${valuesInWords(Link)}${end}${price}`;
 
 }
 

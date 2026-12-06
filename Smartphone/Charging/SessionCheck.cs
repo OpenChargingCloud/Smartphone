@@ -501,10 +501,21 @@ namespace cloud.charging.open.Smartphone.Charging
 
             // Of this very session: the meter signed the payment the web
             // payment page took for it as what identified the charging.
-            if (Reference is not null && value.Identification != Reference)
+            // At a station offline, the ticket's id - under OCPP 1.6 its first
+            // 20 characters, the idTag (Charging Tickets 0.4, §10.8).
+            if (Reference is not null && value.Identification != Reference &&
+                !(Session.AtStation is not null && value.Identification is { Length: 20 } idTag && Reference.StartsWith(idTag, StringComparison.Ordinal)))
+            {
+
+                var whose = Session.AtStation is not null
+                                ? $"the station started this session on the ticket \"{Reference}\""
+                                : $"the web payment page took the payment \"{Reference}\" for this session";
+
                 return Checked(false, value.Identification is null
-                                          ? $"It names no identification of the charging (\"ID\"), and the web payment page took the payment \"{Reference}\" for this session: it is not proven to be of it."
-                                          : $"It is of another session: it names \"{value.Identification}\" as the identification of the charging (\"ID\"), and the web payment page took the payment \"{Reference}\" for this session.");
+                                          ? $"It names no identification of the charging (\"ID\"), and {whose}: it is not proven to be of it."
+                                          : $"It is of another session: it names \"{value.Identification}\" as the identification of the charging (\"ID\"), and {whose}.");
+
+            }
 
             // The meter's: what the meter says of it itself.
             if (NotGood(Document.Readings, IsStart) is String notGood)

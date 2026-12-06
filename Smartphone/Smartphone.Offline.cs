@@ -31,6 +31,8 @@ using BCX509Certificate = Org.BouncyCastle.X509.X509Certificate;
 using SharedTicket      = cloud.charging.open.protocols.WWCP.ChargingTickets.ChargingTicket;
 using TicketStatusList  = cloud.charging.open.protocols.WWCP.ChargingTickets.TicketStatusList;
 
+using cloud.charging.open.Smartphone.Charging;
+using cloud.charging.open.Smartphone.Map;
 using cloud.charging.open.Smartphone.Provider;
 
 #endregion
@@ -41,20 +43,29 @@ namespace cloud.charging.open.Smartphone
     /// <summary>
     /// What came of showing a ticket to a station: the ticket, as it is kept
     /// now, the station's challenge, and its answer - null, where it gave
-    /// none, and then the meter's signed value or the bill tells.
+    /// none, and then the meter's signed value or the bill tells - and the
+    /// charging session it started or stopped, where it did.
     /// </summary>
     /// <param name="Ticket">The ticket shown, with the request it was shown with.</param>
     /// <param name="Challenge">The station's challenge the request named.</param>
     /// <param name="Answer">The station's answer, or null.</param>
+    /// <param name="Session">The charging session, where the station started or stopped one.</param>
     public sealed record StationResult(IssuedTicket      Ticket,
                                        StationChallenge  Challenge,
-                                       StationAnswer?    Answer);
+                                       StationAnswer?    Answer,
+                                       ChargingSession?  Session  = null);
 
 
     public partial class Smartphone
     {
 
         #region Data
+
+        /// <summary>
+        /// Who a session started at the station was started by, and stopped by:
+        /// the driver, there - no page of this phone.
+        /// </summary>
+        public const String AtTheStation = "the driver, at the station";
 
         /// <summary>
         /// One thing at a time with the tickets kept for a station offline:
@@ -288,14 +299,22 @@ namespace cloud.charging.open.Smartphone
                     return (result, $"The station gave no answer: {noAnswer} Whether it started, its meter's signed start value tells - or the bill.");
                 }
 
-                if (answer.Started)
-                    Log.Info($"The station {challenge.Station} started at {EVSEId} on the charging ticket {ticket.Id}{(challenge.Proven ? "" : ", a station not proven yet: its challenge is checked once its operator's root is known")}.",
-                             "provider", "charging", "offline");
-                else
+                if (!answer.Started)
+                {
                     Log.Warning($"The station {challenge.Station} did not start at {EVSEId} on the charging ticket {ticket.Id}: {answer.Reason}{(answer.Text is not null ? $" ({answer.Text})" : "")}. The ticket is not shown again.",
                                 "provider", "charging", "offline");
+                    return (result, null);
+                }
 
-                return (result, null);
+                var (session, notKeptAsSession) = KeepSessionAtStation(shown, challenge, EVSEId, request);
+
+                Log.Notice($"The station {challenge.Station} started at {EVSEId} on the charging ticket {ticket.Id}{(challenge.Proven ? "" : ", a station not proven yet: its challenge is checked once its operator's root is known")}" +
+                           (session is not null
+                                ? $". The session is {session.Id}{(session.AtStation!.PriceKnown ? "" : ": the map does not know the station, and what it costs its bill says")}."
+                                : $", and this phone could not keep the session: {notKeptAsSession}"),
+                           "provider", "charging", "offline");
+
+                return (result with { Session = session }, null);
 
             }
             finally
@@ -370,7 +389,19 @@ namespace cloud.charging.open.Smartphone
                 Log.Info($"The station {challenge.Station} {(answer.Success ? "stopped" : answer.Stopped ? "had ended" : $"did not stop ({answer.Reason})")} the charge at {ticket.EVSEId} on the charging ticket {ticket.Id}.",
                          "provider", "charging", "offline");
 
-                return (new StationResult(stopping, challenge, answer), null);
+                // Stopped, or over already: the session of the ticket is over -
+                // its meter's signed end value says what it charged.
+                var session = SessionAtStationOf(ticket.Id);
+
+                if (answer.Stopped && session is not null && session.IsActiveAt(TimeProvider.GetUtcNow()))
+                {
+                    if (Sessions.TryStop(session.Id, AtTheStation, null, out var stopped, out var notStopped, out _, out _))
+                        session = stopped;
+                    else
+                        Log.Warning($"The station {challenge.Station} stopped the session {session.Id}, and this phone could not say so: {notStopped}", "provider", "charging", "offline");
+                }
+
+                return (new StationResult(stopping, challenge, answer, session), null);
 
             }
             finally
@@ -379,6 +410,221 @@ namespace cloud.charging.open.Smartphone
             }
 
         }
+
+        #endregion
+
+
+        #region FollowStationAsync(Station, SessionId, OperatorRoots = null, CancellationToken = default)
+
+        /// <summary>
+        /// Follow what the station indicates of a session it started on a
+        /// ticket, for as long as the phone is in reach - over BLE: its meter's
+        /// signed values, each kept with the session and checked as one of a
+        /// live link is, its identification ("ID") the ticket's id. Ended once
+        /// the meter signed the end of the transaction. A wrong value before
+        /// the end stops the session, and the charge at the station, while it
+        /// is in reach. The station falling silent ends nothing: the driver
+        /// walked away, and the station charges on.
+        /// </summary>
+        /// <param name="Station">The station, over BLE.</param>
+        /// <param name="SessionId">The session it started.</param>
+        /// <param name="OperatorRoots">The roots of operators this phone holds, for a stop.</param>
+        /// <param name="CancellationToken">To stop following.</param>
+        public async Task<(ChargingSession? Session, String? Error)> FollowStationAsync(ITicketStation                          Station,
+                                                                                       String                                  SessionId,
+                                                                                       IReadOnlyCollection<BCX509Certificate>? OperatorRoots      = null,
+                                                                                       CancellationToken                       CancellationToken  = default)
+        {
+
+            if (Sessions.Get(SessionId) is not ChargingSession session || session.AtStation is not StationStart atStation || session.LiveLink is null)
+                return (null, $"There is no charging session '{SessionId}' started at a station on this phone.");
+
+            try
+            {
+
+                await foreach (var bytes in Station.MeterValuesAsync(CancellationToken))
+                {
+
+                    if (!StationMeterValue.TryParse(bytes, out var text, out var notAValue))
+                    {
+                        Log.Warning($"The station {atStation.Station} indicated something for the session {SessionId}: {notAValue}", "charging", "offline");
+                        continue;
+                    }
+
+                    var receivedAt  = TimeProvider.GetUtcNow();
+                    var followed    = CheckValues(SessionId, kept => kept.WithUpdate(receivedAt, "BLE", atStation.Station, "OCMF", [ text ]));
+
+                    if (followed?.LiveLink?.Refused == true)
+                    {
+
+                        if (followed.Ticket is ChargingTicketReference ticket)
+                        {
+
+                            var (stopped, notStopped) = await StopAtStationAsync(Station, ticket.Id, OperatorRoots, CancellationToken);
+
+                            if (stopped?.Answer?.Stopped != true)
+                                Log.Warning($"This phone stopped the session {SessionId} for a wrong signed value, and the station {atStation.Station} did not stop its charge: {notStopped ?? stopped?.Answer?.InWords}", "charging", "offline");
+
+                        }
+
+                        return (Sessions.Get(SessionId) ?? followed, null);
+
+                    }
+
+                    if (followed?.LiveLink?.EndedAt is not null)
+                    {
+
+                        // An end value no proof kept covers: checked with one of now.
+                        if (followed.LiveLink.End is { Holds: null } && followed.Evidence is not null)
+                        {
+                            await KeepLatestProofAsync(followed, "at the end", CancellationToken);
+                            followed = CheckValues(SessionId) ?? followed;
+                        }
+
+                        LogEnded(followed);
+
+                        return (followed, null);
+
+                    }
+
+                }
+
+            }
+            catch (Exception e) when (e is IOException or TimeoutException or InvalidOperationException)
+            {
+                // Out of reach: the station charges on.
+                Log.Info($"The station {atStation.Station} is out of reach of the session {SessionId}: {e.Message}", "charging", "offline");
+            }
+
+            return (Sessions.Get(SessionId), null);
+
+        }
+
+        #endregion
+
+
+        #region (private) KeepSessionAtStation(Ticket, Challenge, EVSEId, Request)
+
+        /// <summary>
+        /// The charging session a station started on a ticket shown to it,
+        /// kept: at its EVSE as the map knows it - with its price, and at a
+        /// station of a roaming network with the evidence of its station, where
+        /// its proof was checked and holds -, else by its id alone, its price
+        /// unknown. Its signed values come from the station (a live link of
+        /// none, its payment reference the ticket's id).
+        /// </summary>
+        private (ChargingSession? Session, String? Error) KeepSessionAtStation(IssuedTicket      Ticket,
+                                                                               StationChallenge  Challenge,
+                                                                               String            EVSEId,
+                                                                               Byte[]            Request)
+        {
+
+            var now                 = TimeProvider.GetUtcNow();
+            var (location, evse)    = OnTheMap(EVSEId);
+            ChargingTariff?   tariff    = null;
+            SessionEvidence?  evidence  = null;
+
+            if (location is not null && evse is not null)
+            {
+
+                if (RoamingNetwork.TrustAnchor is null)
+                    tariff = location.Tariff;
+
+                else
+                {
+
+                    var (station, checkedTariff, _) = CheckedStationOf(location, evse, RoamingNetwork, now);
+
+                    if (station is not null && checkedTariff is not null)
+                    {
+                        tariff    = checkedTariff;
+                        evidence  = EvidenceOf(station, evse);
+                    }
+
+                }
+
+            }
+
+            var atStation  = new StationStart(Challenge.Station,
+                                              Convert.ToHexString(SHA256.HashData(Request)).ToLowerInvariant(),
+                                              Challenge.Proven,
+                                              tariff is not null);
+
+            var follow     = new LiveLinkFollow(new JObject(new JProperty("station",  Challenge.Station),
+                                                            new JProperty("evse",     EVSEId),
+                                                            new JProperty("ticket",   Ticket.Id.ToLowerInvariant())),
+                                                null,
+                                                now,
+                                                PaymentReference: Ticket.Id.ToLowerInvariant());
+
+            ChargingSession New(String Id, DateTimeOffset At)
+
+                => location is not null && evse is not null && tariff is not null
+                       ? ChargingSession.New(Id, location with { Tariff = tariff }, evse, At, AtTheStation, Ticket.Reference, null, evidence, follow with { HandedOverAt = At }) with { AtStation = atStation }
+                       : new ChargingSession(Id,
+                                             location?.Id       ?? Challenge.Station,
+                                             location?.Name     ?? $"Station {Challenge.Station}",
+                                             location?.Address  ?? "",
+                                             location?.City     ?? "",
+                                             location?.Operator ?? "",
+                                             evse?.Uid          ?? EVSEId,
+                                             evse?.EVSEId       ?? EVSEId,
+                                             evse?.Standard     ?? "",
+                                             evse?.PowerType    ?? "",
+                                             evse?.MaxPowerKW   ?? 0m,
+                                             0m,
+                                             "",
+                                             ChargingSession.DefaultTargetEnergyKWh,
+                                             At,
+                                             AtTheStation,
+                                             Ticket:     Ticket.Reference,
+                                             LiveLink:   follow with { HandedOverAt = At },
+                                             AtStation:  atStation);
+
+            return Sessions.TryStartAtStation(New, out var session, out var error)
+                       ? (session, null)
+                       : (null,    error);
+
+        }
+
+        #endregion
+
+        #region (private) OnTheMap(EVSEId) / SessionAtStationOf(TicketId)
+
+        /// <summary>
+        /// The location and the EVSE of the map of the given EVSE id - the ids
+        /// compared without their separators and case -, or nulls.
+        /// </summary>
+        private (ChargingLocation? Location, ChargingEVSE? EVSE) OnTheMap(String EVSEId)
+        {
+
+            var locations = RoamingNetwork.TrustAnchor is null
+                                ? DemoLocations.All
+                                : roamingLocations?.Locations ?? [];
+
+            foreach (var location in locations)
+                foreach (var evse in location.EVSEs)
+                    if (EvenId(evse.EVSEId) == EvenId(EVSEId))
+                        return (location, evse);
+
+            return (null, null);
+
+        }
+
+        /// <summary>
+        /// The session a station started on the given ticket, or null.
+        /// </summary>
+        private ChargingSession? SessionAtStationOf(String TicketId)
+
+            => Sessions.All().FirstOrDefault(session => session.AtStation is not null &&
+                                                        String.Equals(session.Ticket?.Id, TicketId, StringComparison.OrdinalIgnoreCase));
+
+        /// <summary>
+        /// An EVSE id without its separators, in upper case: "DE*GEF*E2*1" and
+        /// "DEGEFE21" are one.
+        /// </summary>
+        private static String EvenId(String Id)
+            => new (Id.Where(character => character is not ('*' or '-' or ' ')).Select(Char.ToUpperInvariant).ToArray());
 
         #endregion
 
@@ -462,16 +708,13 @@ namespace cloud.charging.open.Smartphone
                 !SharedTicket.TryDecode(message.Payload, out var decoded, out var error))
                 return $"The charging ticket {Ticket.Id} could not be read.";
 
-            static String Even(String Id)
-                => new (Id.Where(character => character is not ('*' or '-' or ' ')).Select(Char.ToUpperInvariant).ToArray());
-
             var conditions = decoded.Conditions;
 
-            if (conditions?.EVSEs is IEnumerable<String> evses && !evses.Any(evse => Even(evse) == Even(EVSEId)))
+            if (conditions?.EVSEs is IEnumerable<String> evses && !evses.Any(evse => EvenId(evse) == EvenId(EVSEId)))
                 return $"The charging ticket {Ticket.Id} charges at {String.Join(", ", evses)} alone.";
 
             if (conditions?.CPOs is IEnumerable<String> cpos &&
-                !cpos.Any(cpo => Even(EVSEId).StartsWith(Even(cpo), StringComparison.Ordinal)))
+                !cpos.Any(cpo => EvenId(EVSEId).StartsWith(EvenId(cpo), StringComparison.Ordinal)))
                 return $"The charging ticket {Ticket.Id} charges with {String.Join(", ", cpos)} alone.";
 
             return null;

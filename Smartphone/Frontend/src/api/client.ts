@@ -525,8 +525,25 @@ export interface ChargingSession {
     start?:           ChargingStartReference;
     /** At a station of a roaming network: its meter values and its price, checked against what it kept of the station. */
     check?:           SessionCheck;
-    /** Of a session the web payment page of its operator started: its live link, and what came over it. */
+    /** Of a session the web payment page of its operator started: its live link, and what came over it. Of one started at a station offline: what the station indicated. */
     liveLink?:        LiveLinkFollow;
+    /** Of a session started on a ticket shown to the station itself, offline: that start. */
+    station?:         StationStart;
+}
+
+/**
+ * The start of a session on a ticket shown to the station itself, offline (Charging Tickets 0.4, §10): its signed
+ * values are those the station indicates while the phone is in reach, and it is stopped at the station alone.
+ */
+export interface StationStart {
+    /** The station, as its signed challenge named it. */
+    station:     string;
+    /** The SHA-256 of the start request as it was sent, hexadecimal. */
+    request:     string;
+    /** Whether the station proved itself by a root of its operator this phone holds. */
+    proven:      boolean;
+    /** Whether the map said what charging at its EVSE costs: else its bill says. */
+    priceKnown:  boolean;
 }
 
 /** What a session costs, and how it was worked out. */
@@ -541,6 +558,8 @@ export interface SessionCost {
     agreed?:      boolean;
     /** What its tariff makes of what it charged when, part by part. */
     worked?:      TariffCost;
+    /** False where its cost is not known: at a station offline the map does not know, its bill says it. */
+    known?:       boolean;
 }
 
 /** The cost of a session as its tariff makes it: each part, whether everything could be decided, and why not. */

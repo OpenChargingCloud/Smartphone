@@ -8,7 +8,7 @@
  */
 
 import { asked, leave, open, refused, until, type Asked } from '../../test/smartphone.ts';
-import { endedAtLimitSession, liveLinkSession, reportedSession, session, sessionCheck, stopLinkSession, wrongEndSession, wrongStartSession, wrongValueSession } from '../../test/charging.ts';
+import { endedAtLimitSession, liveLinkSession, reportedSession, session, sessionCheck, stationSession, stopLinkSession, wrongEndSession, wrongStartSession, wrongValueSession } from '../../test/charging.ts';
 import type { MeterValueCheck } from '../api/client.ts';
 
 import { strict as assert }    from 'node:assert';
@@ -340,6 +340,28 @@ describe('a charging session', () => {
 
         assert.match(root.querySelector('.session-live-link')!.textContent!, /does not hold\s*the page took[^]*and it costs[^]*as this phone works it out\s*- signed by its operator[^]*1\.5 EUR more/);
         assert.equal(root.querySelector('.btn.ask-payment'), null, 'Ask its payment now, where its receipt came');
+
+    });
+
+    it('shows a session started at a station offline: stopped there alone, its price not known', async () => {
+
+        current = stationSession();
+
+        const root = await open(sessionPage, `/charging/sessions/${current.id}`, [ 'charging:run' ],
+                                smartphone, root => root.querySelector('.session-at-station') !== null);
+
+        const station = root.querySelector('.session-live-link')!.textContent!;
+
+        assert.match(station, /At the station/);
+        assert.match(station, /DE\*GEF\*S2/);
+        assert.match(station, /at the station alone, over NFC or BLE/);
+        assert.match(station, /with its bill, at DE\*GDF/);
+        assert.match(station, /0f1e2d3c4b5a69788796a5b4c3d2e1f0/);
+        assert.doesNotMatch(station, /Handed over|web payment page its proof names/);
+        assert.match(root.textContent!, /Cost\s*not known/);
+        assert.match(root.textContent!, /Connector\s*not known/);
+        assert.match(root.querySelector('.session-reported')!.textContent!, /at the station DE\*GEF\*S2, offline, and stopped there alone[^]*its bill says what it costs|what it costs, its bill says/);
+        assert.equal(root.querySelector('.btn.danger'), null, 'Stop, of a session stopped at the station alone');
 
     });
 

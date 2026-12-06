@@ -226,6 +226,61 @@ namespace cloud.charging.open.Smartphone.Charging
 
         #endregion
 
+        #region TryStartAtStation(New, out Session, out Error)
+
+        /// <summary>
+        /// Keep a session a station started on a ticket shown to it - whatever
+        /// its EVSE says of itself: the station said it started -, unless this
+        /// phone charges there already. One started there before on a ticket
+        /// shown to the station, whose end the phone never learned - it was out
+        /// of reach -, is over: an EVSE charges one transaction at a time. It
+        /// is kept as stopped by the station.
+        /// </summary>
+        /// <param name="New">The session, made of its new id.</param>
+        /// <param name="Session">The session kept.</param>
+        /// <param name="Error">Why none was.</param>
+        public Boolean TryStartAtStation(Func<String, DateTimeOffset, ChargingSession>  New,
+                                         [NotNullWhen(true)]  out ChargingSession?      Session,
+                                         [NotNullWhen(false)] out String?               Error)
+        {
+
+            Session = null;
+
+            lock (sync)
+            {
+
+                var now      = timeProvider.GetUtcNow();
+                var started  = New(NewId(), now);
+                var before   = sessions.ToList();
+                var there    = sessions.Where(session => session.LocationId == started.LocationId && session.EVSEUid == started.EVSEUid && session.IsActiveAt(now)).ToList();
+
+                if (there.Any(session => session.AtStation is null))
+                {
+                    Error = $"This phone is already charging at {started.EVSEId}.";
+                    return false;
+                }
+
+                foreach (var over in there)
+                    sessions[sessions.IndexOf(over)] = over with { StoppedAt = now, StoppedBy = $"the station {started.AtStation?.Station}, which started another charge at {over.EVSEId}" };
+
+                sessions.Add(started);
+
+                if (!TrySave(out Error))
+                {
+                    sessions.Clear();
+                    sessions.AddRange(before);
+                    return false;
+                }
+
+                Session = started;
+                return true;
+
+            }
+
+        }
+
+        #endregion
+
         #region TryStop(Id, StoppedBy, Stopped, out Session, out Error, out NotFound, out NotSaved)
 
         /// <summary>

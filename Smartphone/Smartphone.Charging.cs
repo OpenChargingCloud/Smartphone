@@ -322,6 +322,10 @@ namespace cloud.charging.open.Smartphone
             if (!running.IsActiveAt(TimeProvider.GetUtcNow()))
                 return ChargingStop.Refused(ChargingRefusal.Conflict, $"The charging session '{Id}' is {running.StatusAt(TimeProvider.GetUtcNow()).ToString().ToLowerInvariant()} already.");
 
+            // Started on a ticket shown to the station: stopped there alone.
+            if (running.AtStation is not null)
+                return ChargingStop.Refused(ChargingRefusal.Conflict, $"The charging session '{Id}' was started on a ticket shown to the station {running.AtStation.Station}: it is stopped there, over NFC or BLE.");
+
             // Started at the web payment page of the operator: stopped through
             // the stop link it gave, and followed until the meter signs its end.
             if (running.HandedOver is not null)

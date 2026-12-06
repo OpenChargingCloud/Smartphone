@@ -1,4 +1,4 @@
-import { api, type ChargingSession, type LiveLinkEndCheck, type LiveLinkEnding, type LiveLinkFollow, type LiveLinkPayment, type LiveLinkStartCheck, type LiveLinkValueCheck, type LiveLinkWrongValue, type MeterValueCheck, type SessionCheck, type SessionCost, type TicketLimitValue } from '../api/client';
+import { api, type ChargingSession, type LiveLinkEndCheck, type LiveLinkEnding, type LiveLinkFollow, type LiveLinkPayment, type LiveLinkStartCheck, type LiveLinkValueCheck, type LiveLinkWrongValue, type MeterValueCheck, type SessionCheck, type SessionCost, type StationStart, type TicketLimitValue } from '../api/client';
 import { auth } from '../auth';
 import { dayAndTime, disputeInWords, duration, isRunning, limitFigure, money, reportedInWords, sessionStatusClass, sessionStatusWord, stationStopInWords, withUnit } from '../charging/words';
 import { standardWord } from '../map/stations';
@@ -261,15 +261,34 @@ export const sessionPage: Page = {
          * The live link of a session: how it is followed, and what came over it - of one the web payment page of its
          * operator started, or of one started through the e-mobility provider, which passed it on.
          */
-        function liveLinkView(link: LiveLinkFollow): TemplateResult {
+        function liveLinkView(link: LiveLinkFollow, station?: StationStart, party?: string): TemplateResult {
 
             const by = typeof link.passedOnBy === 'string' ? link.passedOnBy : null;
 
             return html`
                 <section class="card session-live-link">
 
-                    <h2><i class="fa-solid fa-tower-broadcast"></i> Live link</h2>
+                    ${station !== undefined
+                          ? html`<h2><i class="fa-solid fa-charging-station"></i> At the station</h2>`
+                          : html`<h2><i class="fa-solid fa-tower-broadcast"></i> Live link</h2>`}
 
+                    ${station !== undefined ? html`
+                    <div class="kv-list session-at-station">
+                        ${kv('Station',           html`<span class="mono">${station.station}</span>`)}
+                        ${kv('Proven',            station.proven
+                                                      ? 'by a root of its operator this phone holds'
+                                                      : 'not yet: no root of its operator is held here, and its challenge is checked afterwards')}
+                        ${kv('Start request',     html`SHA-256 <span class="commit">${station.request}</span>`)}
+                        ${kv('Signed values',     link.lastUpdateAt !== null
+                                                      ? `${link.documents}, the last at ${dayAndTime(link.lastUpdateAt)}, indicated by the station`
+                                                      : 'none yet: the station indicates them while the phone is in reach, over BLE')}
+                        ${kv('Identification',    html`<span class="mono">${link.paymentReference ?? ''}</span>: every signed value is to name the ticket's id, as the station started with it`)}
+                        ${link.endedBecause !== null ? kv('Ended', link.endedBecause) : nothing}
+                        ${kv('Stopped',           'at the station alone, over NFC or BLE')}
+                        ${kv('Dispute',           `with its bill, at ${party ?? 'the e-mobility provider'}`)}
+                        ${station.priceKnown ? nothing : kv('Price', 'not known: the map does not know the station, and its bill says what it costs')}
+                    </div>
+                    ` : html`
                     <div class="kv-list">
                         ${by !== null
                               ? kv('Passed on',   `${dayAndTime(link.handedOverAt)} by ${by}, as its operator gave it`)
@@ -308,6 +327,7 @@ export const sessionPage: Page = {
                         ${link.dispute !== null ? kv('Dispute sent', html`${dayAndTime(link.dispute.requestedAt)} by ${link.dispute.requestedBy}:
                                                                           <span class="${link.dispute.accepted ? 'stop-taken' : 'form-error'}">${link.dispute.accepted ? 'taken' : 'not taken'} - ${link.dispute.answer}</span>`) : nothing}
                     </div>
+                    `}
 
                     ${link.limits.length > 0 ? html`
                         <ul class="live-limits">
@@ -354,7 +374,17 @@ export const sessionPage: Page = {
                         </ul>
                     ` : nothing}
 
-                    ${by !== null ? html`
+                    ${station !== undefined ? html`
+                    <p class="small muted">
+                        The station is offline: nobody reports the session to this phone. What it charged is what the
+                        station's meter signs, as the station indicates it while the phone is in reach - each value
+                        checked as it comes, with the key the proof of the station gives for the meter, where this phone
+                        checked its proof, and against the values before it, and to name the ticket's id. A wrong one
+                        stops the session here, and the charge at the station while it is in reach. What the station did
+                        not indicate, the bill of ${party ?? 'the e-mobility provider'} says. The documents are kept, each
+                        as it came.
+                    </p>
+                    ` : by !== null ? html`
                     <p class="small muted passed-on">
                         Its operator gave this live link, and ${by} passed it on: the word of neither is anything of it.
                         Every signed value is checked as it comes, with the key the proof of the station gives for the
@@ -570,7 +600,9 @@ export const sessionPage: Page = {
                                   ? kv('Power', charging ? withUnit(session.powerKW, 'kW') : 'none - it is over')
                                   : nothing}
                             ${kv('Duration',   duration(session.durationSeconds))}
-                            ${kv('Cost',       html`${money(session.cost.amount, session.cost.currency)}
+                            ${kv('Cost',       session.cost.known === false
+                                                   ? html`not known <span class="muted">(the map does not know the station: its bill says)</span>`
+                                                   : html`${money(session.cost.amount, session.cost.currency)}
                                                     <span class="muted">${session.cost.reported === true
                                                                               ? '(as the operator reports it)'
                                                                               : session.cost.worked !== undefined
@@ -608,7 +640,9 @@ export const sessionPage: Page = {
                             ${kv('Address',       `${session.location.address}, ${session.location.city}`)}
                             ${kv('Operator',      session.location.operator)}
                             ${kv('Charge point',  html`<span class="mono">${session.evse.evseId}</span>`)}
-                            ${kv('Connector',     `${standardWord(session.evse.standard)}, ${session.evse.powerType === 'DC' ? 'DC' : 'AC'}, up to ${withUnit(session.evse.maxPowerKW, 'kW', 0)}`)}
+                            ${kv('Connector',     session.station !== undefined && session.evse.maxPowerKW === 0
+                                                      ? 'not known: the map does not know the station'
+                                                      : `${standardWord(session.evse.standard)}, ${session.evse.powerType === 'DC' ? 'DC' : 'AC'}, up to ${withUnit(session.evse.maxPowerKW, 'kW', 0)}`)}
                         </div>
 
                     </section>
@@ -644,7 +678,7 @@ export const sessionPage: Page = {
 
                     </section>
 
-                    ${session.liveLink !== undefined ? liveLinkView(session.liveLink) : nothing}
+                    ${session.liveLink !== undefined ? liveLinkView(session.liveLink, session.station, session.ticket?.party) : nothing}
 
                     ${session.ticket !== undefined ? html`
                         <section class="card session-ticket">

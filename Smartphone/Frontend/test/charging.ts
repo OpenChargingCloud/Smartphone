@@ -167,6 +167,39 @@ export function liveLinkSession(more: Partial<ChargingSession> = {}): ChargingSe
 
 
 /**
+ * A session started on a ticket shown to a station offline the map does not
+ * know: its EVSE by its id alone, its price not known, two signed values the
+ * station indicated, not checked - no proof of the station -, as a smartphone
+ * sends it.
+ */
+export function stationSession(more: Partial<ChargingSession> = {}): ChargingSession {
+
+    const followed = liveLinkSession();
+    const link     = followed.liveLink!;
+
+    return {
+        ...followed,
+        id:        'S7A710N00001',
+        startedBy: 'the driver, at the station',
+        location:  { id: 'DE*GEF*S2', name: 'Station DE*GEF*S2', address: '', city: '', operator: '' },
+        evse:      { uid: 'DE*GEF*E2*1', evseId: 'DE*GEF*E2*1', standard: '', powerType: '', maxPowerKW: 0 },
+        cost:      { amount: 0, pricePerKWh: 0, currency: '', known: false },
+        ticket:    { id: '0f1e2d3c4b5a69788796a5b4c3d2e1f0', party: 'DE*GDF', notBefore: '2026-10-10T00:00:00Z', notAfter: '2026-10-17T00:00:00Z',
+                     keyThumbprint: 'ab12', issuerFingerprint: 'cd34' },
+        station:   { station: 'DE*GEF*S2', request: '5f'.repeat(32), proven: true, priceKnown: false },
+        liveLink:  { ...link, from: null, transports: [], lastTransport: 'BLE', lastEndpoint: 'DE*GEF*S2', lastKind: 'OCMF',
+                     handOver: null, webPaymentHost: null, paymentReference: '0f1e2d3c4b5a69788796a5b4c3d2e1f0',
+                     bound: { stopLink: false, disputeLink: false, paymentReference: false, paymentLink: false },
+                     readings: link.readings.map(reading => ({ ...reading, holds: null })),
+                     start: { ...link.start!, holds: null, error: 'The session keeps no proof of its station to check it with.' },
+                     values: { holding: 0, wrong: 0, undecided: 1, notChecked: 0 } },
+        ...more
+    };
+
+}
+
+
+/**
  * The session of a live link the web payment page gave a stop link for, and
  * the limit of 20 kWh the driver chose there, as a smartphone sends it.
  */

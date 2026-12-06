@@ -24,10 +24,10 @@ app's side of it: what the app does, and what it has built of it.
 as the EMP's offline profile says, deletes those the EMP's signed status list
 says were taken back, and starts and stops a charge at a station with requests
 of version 2 - against a station it talks to through an interface
-(`ITicketStation`), which its tests stand in for. Not built: NFC and BLE
-themselves (the app is a node that stands in for the apps), the session of
-such a charge on the app's pages, its meter values, and checking a station's
-challenge afterwards. Steps are marked by who does them - **[App]**, **[EMP]**,
+(`ITicketStation`), which its tests stand in for. A charge the station started
+is a session on the app's pages, with the meter's signed values the station
+indicates. Not built: NFC and BLE themselves (the app is a node that stands in
+for the apps), and checking a station's challenge afterwards. Steps are marked by who does them - **[App]**, **[EMP]**,
 **[Station]**, **[CSMS]** -, and what is not settled is marked **Open** and
 collected under [Gaps and open points](#gaps-and-open-points).
 
@@ -213,13 +213,43 @@ certified by an operator's root.
 
 ## Step 5 - [App] While it charges
 
-**Open.** Over BLE the station may indicate signed meter values on the result
-characteristic while it charges; the app would check each as it comes, as ad
-hoc at the CPO
-([Step 4 there](AdHocChargingAtTheCPO.md#step-4---checking-every-signed-meter-value-as-it-comes)),
-with the ticket's id in place of the payment reference. Over NFC nothing comes
-while it charges. Neither is built, nor a session of such a charge on the
-app's pages.
+The station's answer `{"started": true}` is a **charging session** on the
+app's pages (`Smartphone.StartAtStationAsync`, its result's `Session`): of the
+ticket, the station its challenge named, the start request by its SHA-256, and
+whether the station proved itself by a root of its operator. It is at its EVSE
+as the map knows it, of its price - at a station of a roaming network with the
+evidence of its station, where its proof was checked and holds. A station the
+map does not know is known by its EVSE id alone, and its price is **not
+known**: its bill says it. It charges from the answer on; nothing is simulated.
+
+Over BLE the station indicates its meter's **signed values** on the Result
+characteristic while it charges, each one CBOR map, framed as its answer is:
+
+    {"meter": "OCMF|{payload}|{signature}"}
+
+\- the signed document as the meter wrote it, the same a live link brings
+(`StationMeterValue`, `ITicketStation.MeterValuesAsync`). The app keeps each
+with the session and checks it as it comes, as ad hoc at the CPO
+([Step 4 there](AdHocChargingAtTheCPO.md#step-4---checking-every-signed-meter-value-as-it-comes))
+(`Smartphone.FollowStationAsync`): with the key the proof of the station gives
+for its meter, where the app checked its proof - else it keeps it unchecked -,
+against the values before it, and to name the **ticket's id** as its
+identification (`"ID"`), the idToken the station started with - under OCPP 1.6
+its first 20 characters, the idTag. What it charged is what they say; it is
+over once the meter signs the end of the transaction. A wrong value before the
+end stops the session, and the charge at the station while the phone is in
+reach; a wrong end value stops nothing - its bill is disputed at the EMP.
+The station falling silent ends nothing: the driver walked away, and it
+charges on. Over NFC nothing comes while it charges.
+
+**Proposed for the paper:** §10.7 says the Result characteristic carries
+"meter values while charging", and not how. The map above is the app's
+proposal.
+
+A session the station started is **stopped at the station alone**: the app's
+pages do not stop it, nor dispute it through a link. Where the station starts
+another charge at its EVSE - the app never learned the end of the one before,
+out of reach -, that one is over, stopped by the station.
 
 
 ## Step 6 - Stopping
@@ -230,7 +260,8 @@ app's pages.
   (`Smartphone.StopAtStationAsync`), sent as `{"ticket": h'…', "stop": h'…'}`.
   The station answers `{"stopped": true}` or `{"stopped": false, "reason": "…"}`;
   `NotCharging` - the charge was over already - is stopped all the same, not
-  refused.
+  refused. Either way the session is over; what it charged, the meter's
+  signed end value says.
 - **By unplugging,** the limit, the vehicle or the station: the station ends
   the transaction, and the meter signs the end.
 
@@ -261,7 +292,7 @@ lock.
 |---|---|
 | The phone offline, the station online: the CSMS asking the EMP | [Who is offline](#who-is-offline) |
 | NFC and BLE themselves, in the apps | [Step 3](#step-3---app--station-the-ticket-and-the-start-request) |
-| The session of a charge started at a station, its meter values over BLE | [Step 5](#step-5---app-while-it-charges) |
+| The format of the meter values over BLE, in the paper's §10.7 | [Step 5](#step-5---app-while-it-charges) |
 | The station's challenge checked afterwards; the roots of operators on the phone | [Step 7](#step-7---app-afterwards) |
 | What became of a ticket shown, asked of the EMP | [Step 7](#step-7---app-afterwards) |
 
@@ -272,5 +303,5 @@ lock.
 |---|---|
 | EMP | the offline profile, the ticket issuers and the signed status list (EMP 8ffae1b and later) |
 | WWCP_Core | the ticket's format and the status list, read by the EMP and a station alike (`WWCP_CoreData/ChargingTickets`) |
-| Smartphone | tickets kept as the profile says ([`Smartphone.Offline.cs`](../Smartphone/Smartphone.Offline.cs)); the status list checked; the station's challenge read, the start and stop requests of version 2, the map and the station's answer to a start and to a stop, the BLE framing ([`Provider/TicketStation.cs`](../Smartphone/Provider/TicketStation.cs)); a station in its tests that checks as §10.8 says ([`SmartphoneTests/TestStation.cs`](../SmartphoneTests/TestStation.cs)) |
+| Smartphone | tickets kept as the profile says ([`Smartphone.Offline.cs`](../Smartphone/Smartphone.Offline.cs)); the status list checked; the station's challenge read, the start and stop requests of version 2, the map and the station's answer to a start and to a stop, the BLE framing, the meter values the station indicates ([`Provider/TicketStation.cs`](../Smartphone/Provider/TicketStation.cs)); the session of a charge the station started, with its meter values checked ([`Charging/StationStart.cs`](../Smartphone/Charging/StationStart.cs)); a station in its tests that checks as §10.8 says ([`SmartphoneTests/TestStation.cs`](../SmartphoneTests/TestStation.cs)) |
 | Station, CSMS | nothing of it yet |

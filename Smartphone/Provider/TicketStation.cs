@@ -53,6 +53,16 @@ namespace cloud.charging.open.Smartphone.Provider
         Task<Byte[]> SendAsync(Byte[]             Map,
                                CancellationToken  CancellationToken = default);
 
+        /// <summary>
+        /// What the station indicates after its answer to a start, for as long
+        /// as the phone is in reach: each its meter's signed value of the
+        /// charge, { "meter": "OCMF|{payload}|{signature}" }
+        /// (<see cref="StationMeterValue"/>). Over BLE, indications of the
+        /// Result characteristic; over NFC none - the phone is taken away.
+        /// </summary>
+        IAsyncEnumerable<Byte[]> MeterValuesAsync(CancellationToken CancellationToken = default)
+            => AsyncEnumerable.Empty<Byte[]>();
+
     }
 
 
@@ -419,6 +429,62 @@ namespace cloud.charging.open.Smartphone.Provider
         }
 
         #endregion
+
+    }
+
+
+    /// <summary>
+    /// A signed value of the station's meter, as the station indicates it
+    /// while it charges: one CBOR map { "meter": "OCMF|{payload}|{signature}" },
+    /// the signed document as the meter wrote it - the same a live link
+    /// brings, checked the same way. Its identification ("ID") is the ticket's
+    /// id, the idToken the station started with (§10.8).
+    /// </summary>
+    public static class StationMeterValue
+    {
+
+        /// <summary>The key of the signed value in the map.</summary>
+        public const String Key = "meter";
+
+        /// <summary>
+        /// The signed document of what the station indicated - or why it is
+        /// none.
+        /// </summary>
+        public static Boolean TryParse(Byte[]                            Bytes,
+                                       [NotNullWhen(true)]  out String?  Text,
+                                       [NotNullWhen(false)] out String?  Error)
+        {
+
+            Text = null;
+
+            try
+            {
+
+                if (!CBORValue.Parse(Bytes).TryGetValue(CBORValue.FromText(Key), out var value) || !value.TryGetText(out var text))
+                    throw new FormatException($"it holds no \"{Key}\".");
+
+                if (!text.StartsWith("OCMF|", StringComparison.Ordinal))
+                    throw new FormatException("its signed value is no OCMF document.");
+
+                Text   = text;
+                Error  = null;
+                return true;
+
+            }
+            catch (Exception e) when (e is FormatException or InvalidOperationException or InvalidCastException or CBORException)
+            {
+                Error = $"What the station indicated is no meter value: {e.Message}";
+                return false;
+            }
+
+        }
+
+        /// <summary>
+        /// A signed value as a station indicates it.
+        /// </summary>
+        public static Byte[] ToBytes(String Text)
+
+            => CBORValue.FromMap([ new (CBORValue.FromText(Key), CBORValue.FromText(Text)) ]).ToByteArray(CBORWriterOptions.Canonical);
 
     }
 
