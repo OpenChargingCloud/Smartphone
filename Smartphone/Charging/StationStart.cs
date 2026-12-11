@@ -48,10 +48,12 @@ namespace cloud.charging.open.Smartphone.Charging
     /// <param name="Request">The SHA-256 of the start request as it was sent, hexadecimal, lower case.</param>
     /// <param name="Proven">Whether the station proved itself by a root of its operator this phone holds.</param>
     /// <param name="PriceKnown">Whether the map said what charging at its EVSE costs.</param>
+    /// <param name="Certified">Whether the station's key came with its certificate: else it named itself by its "kid" alone, and its challenge's signature is not checked yet.</param>
     public sealed record StationStart(String   Station,
                                       String   Request,
                                       Boolean  Proven,
-                                      Boolean  PriceKnown)
+                                      Boolean  PriceKnown,
+                                      Boolean  Certified  = true)
     {
 
         #region ToJSON() / TryParse(JSON)
@@ -61,7 +63,8 @@ namespace cloud.charging.open.Smartphone.Charging
             => new (new JProperty("station",     Station),
                     new JProperty("request",     Request),
                     new JProperty("proven",      Proven),
-                    new JProperty("priceKnown",  PriceKnown));
+                    new JProperty("priceKnown",  PriceKnown),
+                    new JProperty("certified",   Certified));
 
         public static StationStart? TryParse(JToken? JSON)
 
@@ -71,7 +74,8 @@ namespace cloud.charging.open.Smartphone.Charging
                    ? new StationStart(station,
                                       request,
                                       json.Value<Boolean?>("proven")     ?? false,
-                                      json.Value<Boolean?>("priceKnown") ?? false)
+                                      json.Value<Boolean?>("priceKnown") ?? false,
+                                      json.Value<Boolean?>("certified")  ?? true)
                    : null;
 
         #endregion

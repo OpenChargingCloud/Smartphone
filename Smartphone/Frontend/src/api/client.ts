@@ -544,6 +544,8 @@ export interface StationStart {
     proven:      boolean;
     /** Whether the map said what charging at its EVSE costs: else its bill says. */
     priceKnown:  boolean;
+    /** Whether the station's key came with its certificate: else it named itself by its "kid" alone, and its challenge's signature is not checked yet. */
+    certified?:  boolean;
     /** Since when this phone heard nothing of the station, where that is so long that it takes the charge as over. */
     silentSince?: string;
 }

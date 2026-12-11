@@ -308,7 +308,7 @@ namespace cloud.charging.open.Smartphone
 
                 var (session, notKeptAsSession) = KeepSessionAtStation(shown, challenge, EVSEId, request);
 
-                Log.Notice($"The station {challenge.Station} started at {EVSEId} on the charging ticket {ticket.Id}{(challenge.Proven ? "" : ", a station not proven yet: its challenge is checked once its operator's root is known")}" +
+                Log.Notice($"The station {challenge.Station} started at {EVSEId} on the charging ticket {ticket.Id}{(challenge.Proven ? "" : challenge.Certified ? ", a station not proven yet: its challenge is checked once its operator's root is known" : ", a station whose key has no certificate yet: not proven, and its challenge's signature is checked once its key is known")}" +
                            (session is not null
                                 ? $". The session is {session.Id}{(session.AtStation!.PriceKnown ? "" : ": the map does not know the station, and what it costs its bill says")}."
                                 : $", and this phone could not keep the session: {notKeptAsSession}"),
@@ -548,7 +548,8 @@ namespace cloud.charging.open.Smartphone
             var atStation  = new StationStart(Challenge.Station,
                                               Convert.ToHexString(SHA256.HashData(Request)).ToLowerInvariant(),
                                               Challenge.Proven,
-                                              tariff is not null);
+                                              tariff is not null,
+                                              Challenge.Certified);
 
             var follow     = new LiveLinkFollow(new JObject(new JProperty("station",  Challenge.Station),
                                                             new JProperty("evse",     EVSEId),

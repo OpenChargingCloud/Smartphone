@@ -379,6 +379,20 @@ describe('a charging session', () => {
 
     });
 
+    it('says a station whose key has no certificate yet is not proven, and its signature not checked yet', async () => {
+
+        const base = stationSession();
+
+        current = stationSession({ station: { ...base.station!, proven: false, certified: false } });
+
+        const root = await open(sessionPage, `/charging/sessions/${current.id}`, [ 'charging:run' ],
+                                smartphone, root => root.querySelector('.session-at-station') !== null);
+
+        assert.match(root.querySelector('.session-at-station')!.textContent!, /Proven\s*no: its key has no certificate yet[^]*"kid" alone[^]*checked once its key is known/);
+        assert.match(root.querySelector('.session-reported')!.textContent!, /whose key has no certificate yet: not proven, and its signature not checked yet/);
+
+    });
+
     it('says no signed start value came over a live link yet, and one that could not be checked', async () => {
 
         const link = liveLinkSession().liveLink!;

@@ -141,6 +141,15 @@ the driver's cost.
    ticket. Where it holds none - offline, say - it goes on, and keeps the
    challenge with the ticket, to be checked afterwards.
 
+   A station whose key has no certificate yet signs without `x5chain`,
+   naming its key by its `kid`, the SHA-256 of its SubjectPublicKeyInfo, in
+   the unprotected header. The app does not know that key: it reads the
+   payload - the nonce, the EVSE - and goes on, the station **not proven**
+   whatever roots it holds, and the signature of its challenge not checked
+   yet; it keeps the challenge with the ticket, to be checked once the key is
+   known (`StationChallenge.Certified`, `StationStart.Certified`). A challenge
+   that names its key neither way is none.
+
 A relay that passes NFC or BLE on to another station of the same operator
 could still fool the app; only measuring the distance would not be fooled.
 

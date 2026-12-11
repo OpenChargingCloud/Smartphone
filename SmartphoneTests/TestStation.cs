@@ -80,9 +80,18 @@ namespace cloud.charging.open.Smartphone.Tests
         /// <summary>
         /// How it misbehaves: "otherNonce" - its challenge answers another
         /// nonce -, "unsigned" - signed by a key other than its certificate's -,
-        /// "silent" - no answer to a ticket -, or not at all.
+        /// "silent" - no answer to a ticket -, "nameless" - its challenge
+        /// names its key neither by a certificate nor by a "kid" -, or not at
+        /// all.
         /// </summary>
         public String?                Misbehave  { get; set; }
+
+        /// <summary>
+        /// Whether its station key has its certificate: else it signs its
+        /// challenge without "x5chain", naming its key by its "kid", the
+        /// SHA-256 of its SubjectPublicKeyInfo, in the unprotected header.
+        /// </summary>
+        public Boolean                Certified  { get; set; } = true;
 
         /// <summary>The most energy its operator takes of the EMSP, in kWh.</summary>
         public Decimal?               OperatorMaxKWh  { get; set; }
@@ -233,6 +242,14 @@ namespace cloud.charging.open.Smartphone.Tests
             var signer  = Misbehave == "unsigned"
                               ? ECDsa.Create(ECCurve.NamedCurves.nistP256)
                               : stationKey;
+
+            if (!Certified || Misbehave == "nameless")
+                return Task.FromResult(COSESign1.Sign(payload,
+                                                      ChargingTickets.PrivateKeyOf(signer),
+                                                      new COSEHeaders((CBORValue.FromInt64(1), CBORValue.FromInt64(SigningKey.ES256.Value))),
+                                                      Misbehave == "nameless" ? null : COSEHeaders.Create(KeyIdentifier: SHA256.HashData(stationKey.ExportSubjectPublicKeyInfo())),
+                                                      CanonicalizePayload: false).
+                                                 ToByteArray());
 
             return Task.FromResult(COSESign1.Sign(payload,
                                                   ChargingTickets.PrivateKeyOf(signer),

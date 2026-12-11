@@ -440,15 +440,67 @@ namespace cloud.charging.open.Smartphone.Tests
 
         #endregion
 
+        #region AStationWithoutACertificateIsNotProven()
+
+        /// <summary>
+        /// A station whose key has no certificate yet signs its challenge
+        /// without "x5chain", naming its key by its "kid": it is shown the
+        /// ticket all the same - not proven, whatever roots this phone holds,
+        /// and its challenge's signature not checked -, its challenge kept with
+        /// the ticket to be checked afterwards, and the session says so.
+        /// </summary>
+        [Test]
+        public async Task AStationWithoutACertificateIsNotProven()
+        {
+
+            var (_, station) = await WithOfflineTickets();
+
+            station.Certified = false;
+
+            var (result, error) = await smartphone!.StartAtStationAsync(station, "DE*GEF*E2*1", [ station.Root ]);
+
+            Assert.That(result?.Session, Is.Not.Null, error);
+
+            var json = smartphone.SessionJSON(result!.Session!, DateTimeOffset.UtcNow);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(result.Answer?.Started,                            Is.True);
+                Assert.That(result.Challenge.Proven,                           Is.False, "proven by roots its key has no certificate of");
+                Assert.That(result.Challenge.Certified,                        Is.False);
+                Assert.That(result.Challenge.KeyId,                            Has.Length.EqualTo(StationChallenge.KeyIdLength));
+                Assert.That(result.Session!.AtStation?.Certified,              Is.False);
+                Assert.That(result.Session.AtStation?.Proven,                  Is.False);
+                Assert.That(json["station"]?["certified"]?.Value<Boolean>(),   Is.False, json.ToString());
+                Assert.That(KeptTicket(result.Ticket.Id)["challenge"],         Is.Not.Null, "nothing kept to check afterwards");
+            }
+
+            // Of another nonce, all the same: no challenge.
+            station.Misbehave = "otherNonce";
+
+            var (other, notOther) = await smartphone.StartAtStationAsync(station, "DE*GEF*E2*1");
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(other,                                             Is.Null);
+                Assert.That(notOther,                                          Does.Contain("another nonce"));
+            }
+
+        }
+
+        #endregion
+
         #region NoTicketIsShownToAStationThatDoesNotProveItself()
 
         /// <summary>
-        /// A station that does not name the EVSE, answers another nonce, or
-        /// signs with a key its certificate does not name, is shown no ticket.
+        /// A station that does not name the EVSE, answers another nonce, signs
+        /// with a key its certificate does not name, or names its key neither
+        /// by a certificate nor by a "kid", is shown no ticket.
         /// </summary>
         [TestCase(null,          "DE*GEF*E9*1", "not DE*GEF*E2*1")]
         [TestCase("otherNonce",  null,          "another nonce")]
         [TestCase("unsigned",    null,          "not signed by the key of its certificate")]
+        [TestCase("nameless",    null,          "nothing names its key")]
         public async Task NoTicketIsShownToAStationThatDoesNotProveItself(String? Misbehave, String? OtherEVSE, String Said)
         {
 

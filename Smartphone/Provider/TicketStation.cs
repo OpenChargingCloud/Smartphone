@@ -99,7 +99,11 @@ namespace cloud.charging.open.Smartphone.Provider
     /// The challenge of a station (Charging Tickets 0.4, §10.5): a COSE_Sign1
     /// of its station key, the key's certificate up to its operator's root in
     /// the protected "x5chain", over the phone's nonce and 16 random bytes of
-    /// the station's - with the station's id, its EVSEs and its clock.
+    /// the station's - with the station's id, its EVSEs and its clock. A
+    /// station whose key has no certificate yet signs without "x5chain",
+    /// naming its key by its "kid", the SHA-256 of its SubjectPublicKeyInfo:
+    /// not certified, and so not proven - its signature is checked afterwards,
+    /// once its key is known.
     /// </summary>
     /// <param name="Station">The station, as it names itself.</param>
     /// <param name="EVSEs">Its EVSEs.</param>
@@ -107,15 +111,20 @@ namespace cloud.charging.open.Smartphone.Provider
     /// <param name="Challenge">Its 16 random bytes: what a request to it names.</param>
     /// <param name="Proven">Whether its key's certificate leads to a root of an operator the phone holds: otherwise the phone checks it afterwards.</param>
     /// <param name="Signed">The COSE_Sign1 as it came: kept, to be checked afterwards where it was not proven.</param>
+    /// <param name="KeyId">The "kid" of a station key without a certificate, the SHA-256 of its SubjectPublicKeyInfo - null where it came with its certificate.</param>
     public sealed record StationChallenge(String                 Station,
                                           IReadOnlyList<String>  EVSEs,
                                           DateTimeOffset         At,
                                           Byte[]                 Challenge,
                                           Boolean                Proven,
-                                          Byte[]                 Signed)
+                                          Byte[]                 Signed,
+                                          Byte[]?                KeyId  = null)
     {
 
         #region Data
+
+        /// <summary>The length of the "kid" of a station key without a certificate: a SHA-256.</summary>
+        public const Int32   KeyIdLength  = 32;
 
         /// <summary>What the payload of a challenge says it is.</summary>
         public const String  Type     = "StationChallenge";
@@ -125,6 +134,17 @@ namespace cloud.charging.open.Smartphone.Provider
 
         /// <summary>The length of the phone's nonce, and of the station's challenge.</summary>
         public const Int32   Length   = 16;
+
+        #endregion
+
+        #region Certified
+
+        /// <summary>
+        /// Whether it came with the certificate of its station key, and was
+        /// signed by that key - else its signature is not checked yet.
+        /// </summary>
+        public Boolean Certified
+            => KeyId is null;
 
         #endregion
 
@@ -153,7 +173,10 @@ namespace cloud.charging.open.Smartphone.Provider
         /// chain leads to one of the given roots of operators; not proven
         /// otherwise - the phone checks it afterwards, where it learns the
         /// operator's root. A chain that leads to none of the roots it was
-        /// given is no challenge at all.
+        /// given is no challenge at all. Without a chain, of a station key that
+        /// has no certificate yet and names itself by its "kid": not proven,
+        /// whatever roots were given, and its signature not checked - the
+        /// phone does not know the key -, its payload read all the same.
         /// </summary>
         /// <param name="Signed">The COSE_Sign1 as it came.</param>
         /// <param name="Nonce">The phone's nonce it answers.</param>
@@ -197,13 +220,24 @@ namespace cloud.charging.open.Smartphone.Provider
                 return false;
             }
 
+            Byte[]? keyId = null;
+
             if (chain is null)
             {
-                Error = "The station's challenge has no certificate chain in its protected header: its key is not one anybody vouches for.";
-                return false;
+
+                // A station key without a certificate: named by its "kid"
+                // alone, which this phone cannot check the signature with.
+                if (message.KeyIdentifier is not { Length: KeyIdLength } kid)
+                {
+                    Error = "The station's challenge has neither a certificate chain in its protected header nor the \"kid\" of its key, the SHA-256 of its SubjectPublicKeyInfo: nothing names its key.";
+                    return false;
+                }
+
+                keyId = kid;
+
             }
 
-            if (!message.Verify(chain.PublicKey(), out var badSignature, ExpectedAlgorithm: algorithm))
+            else if (!message.Verify(chain.PublicKey(), out var badSignature, ExpectedAlgorithm: algorithm))
             {
                 Error = $"The station's challenge is not signed by the key of its certificate: {badSignature}";
                 return false;
@@ -211,7 +245,7 @@ namespace cloud.charging.open.Smartphone.Provider
 
             var proven = false;
 
-            if (Roots.Count > 0)
+            if (chain is not null && Roots.Count > 0)
             {
 
                 if (!message.VerifyWithCertificateChain(Roots, out _, out var unproven, ExpectedAlgorithm: algorithm, At: Now))
@@ -253,7 +287,8 @@ namespace cloud.charging.open.Smartphone.Provider
                                                   DateTimeOffset.FromUnixTimeSeconds(Of("at").AsInt64()),
                                                   challenge,
                                                   proven,
-                                                  Signed);
+                                                  Signed,
+                                                  keyId);
                 Error      = null;
                 return true;
 

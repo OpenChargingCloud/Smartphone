@@ -277,7 +277,9 @@ export const sessionPage: Page = {
                         ${kv('Station',           html`<span class="mono">${station.station}</span>`)}
                         ${kv('Proven',            station.proven
                                                       ? 'by a root of its operator this phone holds'
-                                                      : 'not yet: no root of its operator is held here, and its challenge is checked afterwards')}
+                                                      : station.certified === false
+                                                            ? 'no: its key has no certificate yet - it named its key by its "kid" alone -, and the signature of its challenge is checked once its key is known'
+                                                            : 'not yet: no root of its operator is held here, and its challenge is checked afterwards')}
                         ${kv('Start request',     html`SHA-256 <span class="commit">${station.request}</span>`)}
                         ${kv('Signed values',     link.lastUpdateAt !== null
                                                       ? `${link.documents}, the last at ${dayAndTime(link.lastUpdateAt)}, indicated by the station`
