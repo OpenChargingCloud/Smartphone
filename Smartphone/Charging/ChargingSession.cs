@@ -111,7 +111,10 @@ namespace cloud.charging.open.Smartphone.Charging
     /// link is - its identification ("ID") the ticket's id -, and finished
     /// once its meter signed the end. Stopped at the station alone, over NFC
     /// or BLE. Nothing simulated: what the station did not indicate, its bill
-    /// tells.
+    /// tells. Where the phone heard nothing of it for
+    /// <see cref="StationSilence"/> - the driver walked away before its end -,
+    /// it is finished as far as this phone can tell (<see cref="SilentSince"/>);
+    /// a signed value that comes later makes it charge again.
     /// </para>
     /// </remarks>
     public sealed record ChargingSession(String           Id,
@@ -273,6 +276,9 @@ namespace cloud.charging.open.Smartphone.Charging
                                  ? liveLink.StopAccepted
                                        ? ChargingSessionStatus.Stopped
                                        : ChargingSessionStatus.Finished
+                                 // Of a station not heard of for long: over.
+                                 : SilentSince(Now) is not null
+                                       ? ChargingSessionStatus.Finished
                                  // The station said it started: charging.
                                  : liveLink.Updates > 0 || AtStation is not null
                                        ? ChargingSessionStatus.Charging
@@ -339,7 +345,7 @@ namespace cloud.charging.open.Smartphone.Charging
             if (HandedOver is LiveLinkFollow liveLink)
                 return status switch {
                            ChargingSessionStatus.Stopped   => StoppedAt ?? (liveLink.Refused ? liveLink.Wrong?.Check?.CheckedAt : liveLink.EndedAt),
-                           ChargingSessionStatus.Finished  => liveLink.EndedAt,
+                           ChargingSessionStatus.Finished  => liveLink.EndedAt ?? SilentSince(Now),
                            _                               => null
                        };
 
@@ -366,6 +372,34 @@ namespace cloud.charging.open.Smartphone.Charging
         public Boolean IsActiveAt(DateTimeOffset Now)
 
             => StatusAt(Now) is ChargingSessionStatus.Starting or ChargingSessionStatus.Charging;
+
+        /// <summary>
+        /// How long a session a station started on a ticket charges on, as this
+        /// phone sees it, without a word of the station - no signed value of its
+        /// meter, after its start or the last one: longer than any charge on a
+        /// ticket takes. A phone that walked away before the meter signed the
+        /// end learns of the end no other way; the station charges on until it.
+        /// </summary>
+        public static readonly TimeSpan StationSilence = TimeSpan.FromHours(24);
+
+        /// <summary>
+        /// Since when the phone heard nothing of the station that started this
+        /// session on a ticket - the time of its last signed value, or of its
+        /// start -, where that was <see cref="StationSilence"/> or longer before
+        /// the given time and the session neither ended nor was stopped: over,
+        /// as far as this phone can tell. Else null.
+        /// </summary>
+        public DateTimeOffset? SilentSince(DateTimeOffset Now)
+
+            => AtStation is not null &&
+               LiveLink is LiveLinkFollow liveLink &&
+               StoppedAt is null &&
+               !liveLink.Refused &&
+               liveLink.EndedAt is null &&
+               (liveLink.LastUpdateAt ?? liveLink.HandedOverAt) is var last &&
+               Now - last >= StationSilence
+                   ? last
+                   : null;
 
         #endregion
 
@@ -678,7 +712,16 @@ namespace cloud.charging.open.Smartphone.Charging
                 json.Add(new JProperty("chargingSince", first.ToString("o")));
 
             if (AtStation is not null)
-                json.Add(new JProperty("station", AtStation.ToJSON()));
+            {
+
+                var station = AtStation.ToJSON();
+
+                if (SilentSince(Now) is DateTimeOffset silent)
+                    station.Add(new JProperty("silentSince", silent.ToString("o")));
+
+                json.Add(new JProperty("station", station));
+
+            }
 
             if (Ticket is not null)
                 json.Add(new JProperty("ticket", Ticket.ToJSON()));

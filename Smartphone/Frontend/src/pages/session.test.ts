@@ -365,6 +365,20 @@ describe('a charging session', () => {
 
     });
 
+    it('takes a session at a station as over, where this phone heard nothing of the station for long', async () => {
+
+        const base = stationSession();
+
+        current = stationSession({ status: 'finished', station: { ...base.station!, silentSince: '2026-10-12T08:30:00Z' } });
+
+        const root = await open(sessionPage, `/charging/sessions/${current.id}`, [ 'charging:run' ],
+                                smartphone, root => root.querySelector('.session-at-station') !== null);
+
+        assert.match(root.querySelector('.session-reported')!.textContent!, /heard nothing of the station since[^]*takes the charge as over/);
+        assert.equal(root.querySelector('.btn.danger'), null, 'Stop, of a session over');
+
+    });
+
     it('says no signed start value came over a live link yet, and one that could not be checked', async () => {
 
         const link = liveLinkSession().liveLink!;

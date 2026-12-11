@@ -171,6 +171,7 @@ namespace cloud.charging.open.Smartphone.Tests
             station.IndicateBytes([ 0xA0 ]);
             station.Indicate     (SignedValue(meter, id, at.AddMinutes(10),  "C", 1005m));
             station.Indicate     (SignedValue(meter, id, at.AddMinutes(20),  "E", 1012.5m));
+            station.OutOfReach   ();
 
             var (session, notFollowed) = await smartphone.FollowStationAsync(station, result.Session!.Id, [ station.Root ]);
 
@@ -313,6 +314,72 @@ namespace cloud.charging.open.Smartphone.Tests
                 Assert.That(read.LiveLink?.PaymentReference,                  Is.EqualTo(result.Ticket.Id));
                 Assert.That(read.Ticket?.Id,                                  Is.EqualTo(result.Ticket.Id));
             }
+
+        }
+
+        #endregion
+
+        #region ASessionAtAStationNotHeardOfForLongIsOver()
+
+        /// <summary>
+        /// The phone walked away before the meter signed the end, and heard
+        /// nothing of the station since: once that is as long as
+        /// <see cref="ChargingSession.StationSilence"/>, the session is over as
+        /// far as this phone can tell - no longer active at its EVSE, a start
+        /// there stopping nothing -, and a signed value that comes later makes
+        /// it charge again.
+        /// </summary>
+        [Test]
+        public async Task ASessionAtAStationNotHeardOfForLongIsOver()
+        {
+
+            var (_, station)    = await WithOfflineTickets();
+            var (result, error) = await smartphone!.StartAtStationAsync(station, "DE*GEF*E2*1", [ station.Root ]);
+
+            Assert.That(result?.Session, Is.Not.Null, error);
+
+            var meter  = TestRoamingNetwork.NewMeterKey();
+            var id     = result!.Ticket.Id;
+
+            station.Indicate  (SignedValue(meter, id, DateTimeOffset.UtcNow.AddMinutes(-5), "B", 1000m));
+            station.OutOfReach();
+
+            var (session, notFollowed) = await smartphone.FollowStationAsync(station, result.Session!.Id);
+
+            Assert.That(session?.LiveLink?.LastUpdateAt, Is.Not.Null, notFollowed);
+
+            var heard   = session!.LiveLink!.LastUpdateAt!.Value;
+            var before  = heard + ChargingSession.StationSilence - TimeSpan.FromMinutes(1);
+            var after   = heard + ChargingSession.StationSilence;
+            var json    = smartphone.SessionJSON(session, after);
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(session.StatusAt(before),                         Is.EqualTo(ChargingSessionStatus.Charging));
+                Assert.That(session.SilentSince(before),                      Is.Null);
+                Assert.That(session.StatusAt(after),                          Is.EqualTo(ChargingSessionStatus.Finished));
+                Assert.That(session.SilentSince(after),                       Is.EqualTo(heard));
+                Assert.That(session.EndedAt(after),                           Is.EqualTo(heard));
+                Assert.That(session.IsActiveAt(after),                        Is.False);
+                Assert.That(json["status"]?.Value<String>(),                  Is.EqualTo("finished"), json.ToString());
+                Assert.That(json["station"]?["silentSince"]?.Value<String>(), Is.EqualTo(heard.ToString("o")), json.ToString());
+                Assert.That(smartphone.SessionJSON(session, before)["station"]?["silentSince"], Is.Null);
+            }
+
+            // Heard of again: it charges on.
+            var again = session with { LiveLink = session.LiveLink.WithUpdate(after, "BLE", station.Id, "OCMF", [ SignedValue(meter, id, after, "C", 1004m) ]) };
+
+            Assert.That(again.StatusAt(after.AddMinutes(1)),                  Is.EqualTo(ChargingSessionStatus.Charging));
+
+            // Not heard of since a start alone, nothing indicated: over all the same.
+            var (second, error2) = await smartphone.StartAtStationAsync(station, "DE*GEF*E2*2", [ station.Root ]);
+
+            Assert.That(second?.Session, Is.Not.Null, error2);
+
+            var startedAt = second!.Session!.LiveLink!.HandedOverAt;
+
+            Assert.That(second.Session.StatusAt(startedAt + ChargingSession.StationSilence), Is.EqualTo(ChargingSessionStatus.Finished));
+            Assert.That(second.Session.SilentSince(startedAt + ChargingSession.StationSilence), Is.EqualTo(startedAt));
 
         }
 

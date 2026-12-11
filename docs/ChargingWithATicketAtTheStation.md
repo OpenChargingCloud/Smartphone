@@ -239,8 +239,13 @@ its first 20 characters, the idTag. What it charged is what they say; it is
 over once the meter signs the end of the transaction. A wrong value before the
 end stops the session, and the charge at the station while the phone is in
 reach; a wrong end value stops nothing - its bill is disputed at the EMP.
-The station falling silent ends nothing: the driver walked away, and it
-charges on. Over NFC nothing comes while it charges.
+The station falling silent ends nothing at once: the driver walked away, and
+it charges on. Where the app heard nothing of it for 24 hours
+(`ChargingSession.StationSilence`) - no signed value since its start or the
+last one -, it takes the session as finished (`ChargingSession.SilentSince`,
+`"silentSince"` of the session's `"station"`): no longer active at its EVSE,
+what it charged its bill says. A signed value that comes later makes it
+charge again. Over NFC nothing comes while it charges.
 
 **Proposed for the paper:** §10.7 says the Result characteristic carries
 "meter values while charging", and not how. The map above is the app's

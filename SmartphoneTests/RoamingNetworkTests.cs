@@ -50,7 +50,7 @@ namespace cloud.charging.open.Smartphone.Tests
     /// tariffs, its price statements and the public keys its energy meters
     /// sign their measurements with.
     /// </summary>
-    public class RoamingNetworkTests
+    public partial class RoamingNetworkTests
     {
 
         #region Data

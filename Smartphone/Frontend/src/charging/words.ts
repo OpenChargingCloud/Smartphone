@@ -195,6 +195,10 @@ function stationInWords(Session: ChargingSession, Station: StationStart, Link: L
         return `${how} This phone stopped it: ${Link.wrong !== null ? 'a signed meter value after its start' : 'its signed start meter value'} is a wrong one. ` +
                `${(Link.wrong ?? Link.start)?.error ?? ''} It stops the charge at the station while it is in reach; its bill is to be disputed at ${party}.`;
 
+    const silent = typeof Station.silentSince === 'string'
+                       ? ` This phone heard nothing of the station since ${clock(Station.silentSince)}: it takes the charge as over, and what it charged, its bill says.`
+                       : '';
+
     const what   = Link.endedBecause !== null
                        ? `It is over: ${Link.endedBecause}`
                        : Link.updates === 0
@@ -211,7 +215,7 @@ function stationInWords(Session: ChargingSession, Station: StationStart, Link: L
                        ? ''
                        : ' The map does not know the station: what it costs, its bill says.';
 
-    return `${how} ${what} ${startInWords(Link.start)}${valuesInWords(Link)}${end}${price}`;
+    return `${how} ${what}${silent} ${startInWords(Link.start)}${valuesInWords(Link)}${end}${price}`;
 
 }
 
