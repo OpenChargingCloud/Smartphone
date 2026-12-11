@@ -34,5 +34,8 @@
     "jsqr": "1.4.0",
     "leaflet": "1.9.4",
     "lit-html": "3.3.3"
+  },
+  "overrides": {
+    "css-what": "^8.1.0"
   }
 }

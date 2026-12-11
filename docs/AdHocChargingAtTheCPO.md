@@ -243,7 +243,8 @@ and [TOTP.ts](https://github.com/OpenChargingCloud/TOTP.TS); see also
 Under **Map → Scan**, the page **Scan a charge point**: with the camera -
 each frame read by [jsQR](https://github.com/cozmo/jsQR) in the page itself,
 so in every browser that lends a page its camera (over https), Safari on iOS
-and Firefox too - else by pasting or typing what the QR code says. The app
+and Firefox too; jsQR is a file of the bundle of its own, fetched only once the
+camera is started - else by pasting or typing what the QR code says. The app
 
 1. takes only an `https` URL;
 2. finds the charge point it names on the map: where the EVSE ID stands is the

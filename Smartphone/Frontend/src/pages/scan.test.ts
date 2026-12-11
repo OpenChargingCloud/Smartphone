@@ -148,11 +148,12 @@ describe('the dynamic QR code of a charge point', () => {
         const stopped: string[] = [];
         const media   = navigator as unknown as { mediaDevices?: unknown };
         const before  = media.mediaDevices;
-        const read    = qrFrames.read;
+        const reader  = qrFrames.reader;
+        let   loaded  = 0;
         let   frames  = 0;
 
         // Two frames show no QR code yet, the third one does.
-        qrFrames.read = () => ++frames < 3 ? null : qrCode;
+        qrFrames.reader = async () => { loaded++; return () => ++frames < 3 ? null : qrCode; };
 
         Object.defineProperty(navigator, 'mediaDevices', {
             configurable: true,
@@ -167,10 +168,13 @@ describe('the dynamic QR code of a charge point', () => {
             const root = await open(scanPage, '/charging/scan', [ 'map:read', 'charging:read', 'charging:run' ],
                                     smartphone, root => root.querySelector('button.scan') !== null);
 
+            assert.equal(loaded, 0, 'the reader of QR codes was loaded before the camera was started');
+
             root.querySelector<HTMLButtonElement>('button.scan')!.click();
 
             await until(() => root.querySelector('a.web-payment') !== null, 'the QR code the camera saw was not read', 3_000);
 
+            assert.equal(loaded, 1);
             assert.equal(frames, 3);
             assert.deepEqual(stopped, [ 'video' ]);
             assert.ok(root.querySelector<HTMLVideoElement>('video.scan-video')!.hidden, 'the camera is still shown');
@@ -178,13 +182,52 @@ describe('the dynamic QR code of a charge point', () => {
         }
         finally
         {
-            qrFrames.read = read;
+            qrFrames.reader = reader;
             Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: before });
         }
 
     });
 
-    it('reads a frame shrunk, and finds no QR code where it shows none', () => {
+    it('says so where the reader of QR codes could not be loaded, and lets the camera go', async () => {
+
+        const stopped: string[] = [];
+        const media   = navigator as unknown as { mediaDevices?: unknown };
+        const before  = media.mediaDevices;
+        const reader  = qrFrames.reader;
+
+        qrFrames.reader = async () => { throw new Error('Loading chunk jsqr failed.'); };
+
+        Object.defineProperty(navigator, 'mediaDevices', {
+            configurable: true,
+            value: { getUserMedia: async () => ({ getTracks: () => [ { stop: () => stopped.push('video') } ] }) }
+        });
+
+        try
+        {
+
+            const root = await open(scanPage, '/charging/scan', [ 'map:read', 'charging:read', 'charging:run' ],
+                                    smartphone, root => root.querySelector('button.scan') !== null);
+
+            root.querySelector<HTMLButtonElement>('button.scan')!.click();
+
+            await until(() => root.querySelector('.error-box') !== null, 'nothing said the reader was not loaded', 3_000);
+
+            assert.match(root.querySelector('.error-box')!.textContent!, /reader of QR codes could not be loaded: Loading chunk jsqr failed/);
+            assert.deepEqual(stopped, [ 'video' ]);
+            assert.ok(root.querySelector('button.scan') !== null, 'the camera cannot be started again');
+
+        }
+        finally
+        {
+            qrFrames.reader = reader;
+            Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: before });
+        }
+
+    });
+
+    it('reads a frame shrunk with jsQR, and finds no QR code where it shows none', async () => {
+
+        const read = await qrFrames.reader();
 
         const drawn: number[][] = [];
         const canvas = {
@@ -196,10 +239,10 @@ describe('the dynamic QR code of a charge point', () => {
             })
         } as unknown as HTMLCanvasElement;
 
-        assert.equal(qrFrames.read({ videoWidth: 0, videoHeight: 0 } as HTMLVideoElement, canvas), null, 'a camera not started yet was read');
+        assert.equal(read({ videoWidth: 0, videoHeight: 0 } as HTMLVideoElement, canvas), null, 'a camera not started yet was read');
         assert.deepEqual(drawn, []);
 
-        assert.equal(qrFrames.read({ videoWidth: 1280, videoHeight: 720 } as HTMLVideoElement, canvas), null, 'a white frame showed a QR code');
+        assert.equal(read({ videoWidth: 1280, videoHeight: 720 } as HTMLVideoElement, canvas), null, 'a white frame showed a QR code');
         assert.deepEqual(drawn, [ [ 0, 0, 640, 360 ] ]);
 
     });

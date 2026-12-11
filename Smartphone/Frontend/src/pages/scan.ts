@@ -6,7 +6,6 @@ import type { Page } from '@node/router';
 import { shell } from '@node/shell';
 import { errorMessage } from '@node/ui';
 import { html, nothing, render, type TemplateResult } from '@node/view';
-import jsQR from 'jsqr';
 
 /** Where the dynamic QR code of a charge point is read in the app, not in the browser. */
 export const scanPath = '/charging/scan';
@@ -75,37 +74,48 @@ export function readQRCode(text: string, locations: ChargingLocation[]): ReadQRC
 /** The longer side a frame of the camera is shrunk to before it is read: enough for a QR code held in front of it, and quick on a phone. */
 const frameSide = 640;
 
+/** The QR code in what the camera shows now, if one is there. */
+export type FrameReader = (video: HTMLVideoElement, canvas: HTMLCanvasElement) => string | null;
+
 /**
- * Reads the QR code in what the camera shows now, if one is there: the frame
- * drawn on a canvas and read by jsQR - in JavaScript, so in every browser that
- * lends a page its camera, Safari on iOS too, not only where the browser has a
- * reader of its own. A field, so a test may read frames of its own.
+ * The reader of the frames of the camera: each frame drawn on a canvas and
+ * read by jsQR - in JavaScript, so in every browser that lends a page its
+ * camera, Safari on iOS too, not only where the browser has a reader of its
+ * own. jsQR is a file of the bundle of its own, fetched only once the camera
+ * is started, so a page that never scans loads none of it. A field, so a test
+ * may read frames of its own.
  */
 export const qrFrames = {
 
-    read(video: HTMLVideoElement, canvas: HTMLCanvasElement): string | null {
+    async reader(): Promise<FrameReader> {
 
-        const width   = video.videoWidth;
-        const height  = video.videoHeight;
+        const { default: jsQR } = await import(/* webpackChunkName: "jsqr" */ 'jsqr');
 
-        if (width === 0 || height === 0)
-            return null;
+        return (video, canvas) => {
 
-        const scale   = Math.min(1, frameSide / Math.max(width, height));
-        canvas.width  = Math.round(width  * scale);
-        canvas.height = Math.round(height * scale);
+            const width   = video.videoWidth;
+            const height  = video.videoHeight;
 
-        const context = canvas.getContext('2d', { willReadFrequently: true });
+            if (width === 0 || height === 0)
+                return null;
 
-        if (context === null)
-            return null;
+            const scale   = Math.min(1, frameSide / Math.max(width, height));
+            canvas.width  = Math.round(width  * scale);
+            canvas.height = Math.round(height * scale);
 
-        context.drawImage(video, 0, 0, canvas.width, canvas.height);
+            const context = canvas.getContext('2d', { willReadFrequently: true });
 
-        const image   = context.getImageData(0, 0, canvas.width, canvas.height);
-        const code    = jsQR(image.data, image.width, image.height, { inversionAttempts: 'dontInvert' });
+            if (context === null)
+                return null;
 
-        return code !== null && code.data.trim() !== '' ? code.data : null;
+            context.drawImage(video, 0, 0, canvas.width, canvas.height);
+
+            const image   = context.getImageData(0, 0, canvas.width, canvas.height);
+            const code    = jsQR(image.data, image.width, image.height, { inversionAttempts: 'dontInvert' });
+
+            return code !== null && code.data.trim() !== '' ? code.data : null;
+
+        };
 
     }
 
@@ -317,6 +327,10 @@ export const scanPage: Page = {
 
             problem = null;
 
+            // Fetched while the camera opens: the file of jsQR, once.
+            const reading = qrFrames.reader();
+            reading.catch(() => { /* said below, once the camera is open */ });
+
             try
             {
                 stream   = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' }, audio: false });
@@ -350,12 +364,25 @@ export const scanPage: Page = {
                     // Shown once it plays: read all the same.
                 }
 
+            let readFrame: FrameReader;
+
+            try
+            {
+                readFrame = await reading;
+            }
+            catch (error)
+            {
+                problem = `The reader of QR codes could not be loaded: ${errorMessage(error)}. Paste what the QR code says instead.`;
+                stopCamera();
+                return;
+            }
+
             while (scanning && !cancelled)
             {
 
                 try
                 {
-                    const code = video !== null ? qrFrames.read(video, canvas) : null;
+                    const code = video !== null ? readFrame(video, canvas) : null;
 
                     if (code !== null) {
                         stopCamera();
