@@ -393,6 +393,28 @@ describe('a charging session', () => {
 
     });
 
+    it('says a station proven afterwards, and one whose challenge does not hold', async () => {
+
+        const base = stationSession();
+
+        current = stationSession({ station: { ...base.station!, proven: true, checkedAt: '2026-12-11T20:00:00Z' } });
+
+        let root = await open(sessionPage, `/charging/sessions/${current.id}`, [ 'charging:run' ],
+                              smartphone, root => root.querySelector('.session-at-station') !== null);
+
+        assert.match(root.querySelector('.session-at-station')!.textContent!, /Proven\s*afterwards, at [^]*leads to a root of its operator the e-mobility provider gave/);
+
+        current = stationSession({ station: { ...base.station!, proven: false, checkedAt: '2026-12-11T20:00:00Z',
+                                              doesNotHold: "The station's key is not one of its operator's: no chain to a trust anchor." } });
+
+        root = await open(sessionPage, `/charging/sessions/${current.id}`, [ 'charging:run' ],
+                          smartphone, root => root.querySelector('.session-at-station') !== null);
+
+        assert.match(root.querySelector('.session-at-station .form-error')!.textContent!, /no: its challenge does not hold[^]*no chain to a trust anchor[^]*may have gone to somebody else than the operator/);
+        assert.match(root.querySelector('.session-reported')!.textContent!, /whose challenge does not hold[^]*its key is not one of its operator's/);
+
+    });
+
     it('says no signed start value came over a live link yet, and one that could not be checked', async () => {
 
         const link = liveLinkSession().liveLink!;

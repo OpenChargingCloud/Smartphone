@@ -585,6 +585,53 @@ namespace cloud.charging.open.Smartphone.Charging
         #endregion
 
 
+        #region TryCheckStation(Id, Change, out Session, out Error)
+
+        /// <summary>
+        /// What came of checking the challenge of the station of a session
+        /// afterwards, kept with it: the given change made to its start at the
+        /// station as it is now.
+        /// </summary>
+        public Boolean TryCheckStation(String                                     Id,
+                                       Func<StationStart, StationStart>           Change,
+                                       [NotNullWhen(true)]  out ChargingSession?  Session,
+                                       [NotNullWhen(false)] out String?           Error)
+        {
+
+            Session = null;
+
+            lock (sync)
+            {
+
+                var index = sessions.FindIndex(session => session.Id == Id);
+
+                if (index < 0 || sessions[index].AtStation is not StationStart atStation)
+                {
+                    Error = $"There is no charging session '{Id}' started at a station on this phone.";
+                    return false;
+                }
+
+                var before          = sessions[index];
+                var checkedSession  = before with { AtStation = Change(atStation) };
+
+                sessions[index] = checkedSession;
+
+                if (!TrySave(out Error))
+                {
+                    sessions[index] = before;
+                    return false;
+                }
+
+                Session = checkedSession;
+                return true;
+
+            }
+
+        }
+
+        #endregion
+
+
         #region (private) NewId()
 
         /// <summary>

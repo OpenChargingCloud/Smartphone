@@ -101,6 +101,7 @@ namespace cloud.charging.open.Smartphone.Tests
         private readonly ConcurrentDictionary<String, StartOrStop>                                                  started      = new();
         private readonly ConcurrentDictionary<String, Reported>                                                     reported     = new();
         private          Int32                                                                                      ticketReads;
+        private          Int32                                                                                      operatorReads;
         private readonly ConcurrentDictionary<String, (String State, String? Reason)>                               accountStates  = new();
         private readonly ConcurrentDictionary<String, JObject>                                                      accountLimits  = new();
         private readonly ConcurrentDictionary<String, JObject>                                                      accountConditions = new();
@@ -125,7 +126,10 @@ namespace cloud.charging.open.Smartphone.Tests
         /// with a start;
         /// "otherTokenOnStop" with a stop; "reportsNothing", "reportOtherToken",
         /// "reportOtherAuthRef" or "reportsSlowly" - four seconds late - asked
-        /// what became of a start; or not at all.
+        /// what became of a start; "operatorsWithOtherKid" - each root named by
+        /// a "kid" that is not its certificate's -, or "noOperators" - the route
+        /// unknown, as an EMSP from before Charging Tickets 0.4, §13 -, asked for
+        /// the roots of its CPOs; or not at all.
         /// </summary>
         public String? Misbehave  { get; set; }
 
@@ -187,6 +191,21 @@ namespace cloud.charging.open.Smartphone.Tests
         /// "notBefore" } - or null, as an EMSP that names none.
         /// </summary>
         public JObject? Offline  { get; set; }
+
+        /// <summary>
+        /// The roots of the CPOs it knows, as GET /api/v1/tickets/operators
+        /// gives them to the apps of its accounts (Charging Tickets 0.4, §10.2,
+        /// §13), as the EMSP does: the "kid" in upper case, with the "subject",
+        /// each believed until its "notAfter" - the certificate's own, where
+        /// none is given.
+        /// </summary>
+        public List<(String CPO, X509Certificate2 Root, DateTimeOffset? NotAfter)>  Operators  { get; } = [];
+
+        /// <summary>
+        /// How often an app asked for the roots of its CPOs.
+        /// </summary>
+        public Int32 OperatorReads
+            => operatorReads;
 
         /// <summary>
         /// How long a status list of it is good for.
@@ -284,6 +303,7 @@ namespace cloud.charging.open.Smartphone.Tests
             api.AddHandler(HTTPPath.Parse("/api/v1/account-keys"),              request => Task.FromResult(emsp.PostAccountKey(request)), HTTPMethod.POST);
             api.AddHandler(HTTPPath.Parse("/api/v1/account-keys/{id}/revoke"),  request => Task.FromResult(emsp.RevokeKey(request)),     HTTPMethod.POST);
             api.AddHandler(HTTPPath.Parse("/api/v1/tickets/issuers"),           request => Task.FromResult(emsp.GetIssuers(request)),    HTTPMethod.GET);
+            api.AddHandler(HTTPPath.Parse("/api/v1/tickets/operators"),         request => Task.FromResult(emsp.GetOperators(request)),  HTTPMethod.GET);
             api.AddHandler(HTTPPath.Parse("/api/v1/tickets/status"),            request => Task.FromResult(emsp.GetStatus(request)),     HTTPMethod.GET);
             api.AddHandler(HTTPPath.Parse("/api/v1/tickets/{id}"),              request => emsp.GetTicketAsync(request),                 HTTPMethod.GET);
             api.AddHandler(HTTPPath.Parse("/api/v1/tickets/{id}/start"),        request => Task.FromResult(emsp.PostStart(request)),     HTTPMethod.POST);
@@ -706,6 +726,36 @@ namespace cloud.charging.open.Smartphone.Tests
                                                         new JProperty("pem",        certificate.ExportCertificatePem())
                                                     ))))
                ));
+
+        private HTTPResponse GetOperators(HTTPRequest Request)
+        {
+
+            if (WhoIs(Request) is null)
+                return Unauthorized(Request);
+
+            if (Misbehave == "noOperators")
+                return JSON(Request, HTTPStatusCode.NotFound, new JObject(new JProperty("error", "Not found.")));
+
+            Interlocked.Increment(ref operatorReads);
+
+            return JSON(Request, HTTPStatusCode.OK, new JObject(
+                       new JProperty("operators", new JArray(
+                           Operators.GroupBy(op => op.CPO).
+                                     Select (cpo => new JObject(
+                                                        new JProperty("cpo",    cpo.Key),
+                                                        new JProperty("roots",  new JArray(cpo.Select(op => new JObject(
+                                                            new JProperty("kid",       Misbehave == "operatorsWithOtherKid"
+                                                                                           ? Convert.ToHexString(RandomNumberGenerator.GetBytes(32))
+                                                                                           : Convert.ToHexString(SHA256.HashData(op.Root.RawData))),
+                                                            new JProperty("subject",   op.Root.Subject),
+                                                            new JProperty("notAfter",  (op.NotAfter ?? new DateTimeOffset(op.Root.NotAfter.ToUniversalTime())).ToString("o")),
+                                                            new JProperty("pem",       op.Root.ExportCertificatePem())
+                                                        ))))
+                                                    ))
+                       ))
+                   ));
+
+        }
 
         private HTTPResponse GetStatus(HTTPRequest Request)
 

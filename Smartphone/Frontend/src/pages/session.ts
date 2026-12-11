@@ -276,10 +276,14 @@ export const sessionPage: Page = {
                     <div class="kv-list session-at-station">
                         ${kv('Station',           html`<span class="mono">${station.station}</span>`)}
                         ${kv('Proven',            station.proven
-                                                      ? 'by a root of its operator this phone holds'
-                                                      : station.certified === false
-                                                            ? 'no: its key has no certificate yet - it named its key by its "kid" alone -, and the signature of its challenge is checked once its key is known'
-                                                            : 'not yet: no root of its operator is held here, and its challenge is checked afterwards')}
+                                                      ? typeof station.checkedAt === 'string'
+                                                            ? `afterwards, at ${dayAndTime(station.checkedAt)}: its challenge leads to a root of its operator the e-mobility provider gave`
+                                                            : 'by a root of its operator this phone holds'
+                                                      : typeof station.doesNotHold === 'string'
+                                                            ? html`<span class="form-error">no: its challenge does not hold, checked at ${dayAndTime(station.checkedAt ?? '')} - ${station.doesNotHold} Its charging ticket may have gone to somebody else than the operator: tell ${party ?? 'the e-mobility provider'}.</span>`
+                                                            : station.certified === false
+                                                                  ? 'no: its key has no certificate yet - it named its key by its "kid" alone -, and the signature of its challenge is checked once its key is known'
+                                                                  : 'not yet: this phone holds no root of its operator, and its challenge is checked once the e-mobility provider gives one')}
                         ${kv('Start request',     html`SHA-256 <span class="commit">${station.request}</span>`)}
                         ${kv('Signed values',     link.lastUpdateAt !== null
                                                       ? `${link.documents}, the last at ${dayAndTime(link.lastUpdateAt)}, indicated by the station`

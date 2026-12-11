@@ -473,6 +473,16 @@ export interface ProviderOffline {
     kept:     number;
     /** The newest status list of the provider's tickets checked - null where none was. */
     status:   { issuedAt: string; notAfter: string; revoked: number } | null;
+    /** The roots of the CPOs the provider knows, as it gave them last, to prove a station by - null where it gave none yet. */
+    operators?: ProviderOperators | null;
+}
+
+/** The roots of the CPOs a provider knows, as it gave them to this phone (Charging Tickets 0.4, §13). */
+export interface ProviderOperators {
+    /** When this phone read them. */
+    readAt:     string;
+    /** Of each CPO, how many of its roots are good now. */
+    operators:  { cpo: string; roots: number }[];
 }
 
 /** The account at the e-mobility provider, or none. */
@@ -548,6 +558,10 @@ export interface StationStart {
     certified?:  boolean;
     /** Since when this phone heard nothing of the station, where that is so long that it takes the charge as over. */
     silentSince?: string;
+    /** When its challenge was checked afterwards, against the roots the e-mobility provider gave then: proven then, or found not to hold. */
+    checkedAt?:   string;
+    /** Why its challenge, checked afterwards, does not hold: its key is not one of its operator's. */
+    doesNotHold?: string;
 }
 
 /** What a session costs, and how it was worked out. */

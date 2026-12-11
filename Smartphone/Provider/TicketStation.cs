@@ -303,6 +303,67 @@ namespace cloud.charging.open.Smartphone.Provider
 
         #endregion
 
+        #region (static) TryProve(Signed, Roots, At, out Error)
+
+        /// <summary>
+        /// Whether the chain of a challenge kept leads to one of the given
+        /// roots of its operator, its certificates good at the given time - the
+        /// time it was read -, and the challenge was signed by the key of its
+        /// first certificate (Charging Tickets 0.4, §10.5 and §13): checked
+        /// afterwards, where the phone held no root of the station's operator
+        /// when it read the challenge.
+        /// </summary>
+        /// <param name="Signed">The COSE_Sign1 as it came, and was kept.</param>
+        /// <param name="Roots">The roots of the station's operator.</param>
+        /// <param name="At">When the phone read the challenge.</param>
+        /// <param name="Error">Why it does not hold.</param>
+        public static Boolean TryProve(Byte[]                                  Signed,
+                                       IReadOnlyCollection<BCX509Certificate>  Roots,
+                                       DateTimeOffset                          At,
+                                       [NotNullWhen(false)] out String?        Error)
+        {
+
+            if (!COSESign1.TryParse(Signed, out var message, out var notCOSE))
+            {
+                Error = $"The station's challenge is no COSE_Sign1{(notCOSE is not null ? $": {notCOSE}" : ".")}";
+                return false;
+            }
+
+            if (message.ProtectedHeader.Algorithm is not COSEAlgorithm algorithm)
+            {
+                Error = "The station's challenge names no algorithm in its protected header.";
+                return false;
+            }
+
+            if (!message.ProtectedHeader.TryGet(COSEHeaderLabel.X5Chain, out _))
+            {
+                Error = "The station's challenge has no certificate chain: its key is named by its \"kid\" alone.";
+                return false;
+            }
+
+            try
+            {
+
+                if (!message.VerifyWithCertificateChain(Roots, out _, out var unproven, ExpectedAlgorithm: algorithm, At: At))
+                {
+                    Error = $"The station's key is not one of its operator's: {unproven}";
+                    return false;
+                }
+
+            }
+            catch (COSEException e)
+            {
+                Error = $"The station's challenge has no certificate chain: {e.Message}";
+                return false;
+            }
+
+            Error = null;
+            return true;
+
+        }
+
+        #endregion
+
     }
 
 

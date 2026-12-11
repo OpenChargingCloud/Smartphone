@@ -96,6 +96,10 @@ namespace cloud.charging.open.Smartphone.Tests
         /// <summary>The most energy its operator takes of the EMSP, in kWh.</summary>
         public Decimal?               OperatorMaxKWh  { get; set; }
 
+        /// <summary>The root of its operator, as its operator and an EMSP keep it.</summary>
+        public X509Certificate2  RootCertificate
+            => rootCertificate;
+
         /// <summary>The root of its operator, as a phone holds it.</summary>
         public Org.BouncyCastle.X509.X509Certificate  Root
             => new X509CertificateParser().ReadCertificate(rootCertificate.RawData);

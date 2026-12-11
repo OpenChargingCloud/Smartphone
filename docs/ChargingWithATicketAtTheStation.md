@@ -42,7 +42,8 @@ collected under [Gaps and open points](#gaps-and-open-points).
 
 Cases 2 and 3 are this document. A phone that is offline can not get a ticket
 at the station, nor the roots of operators: it keeps tickets fetched
-beforehand, and checks the station afterwards where it could not then.
+beforehand, and the roots of the CPOs its EMP knows, and checks a station
+afterwards where it could not prove it then.
 
 
 ## The parties and their keys
@@ -98,15 +99,25 @@ its own API, and the button *Keep tickets* on the provider's page
 1. It asks the EMP where the account stands, and takes nothing where the EMP
    names no profile, a profile without a limit of energy or time, or a
    beginning other than the start of the day.
-2. It reads the EMP's ticket issuers (`GET /api/v1/tickets/issuers`) and its
+2. It reads the **roots of the EMP's CPOs** (`GET /api/v1/tickets/operators`,
+   the paper's §10.2 and §13, with the account: what the list tells is with
+   whom the EMP peers) - `{"operators": [{"cpo", "roots": [{"kid", "notAfter",
+   "pem"}]}]}`, one root certificate in PEM each, its `kid` the SHA-256 of
+   the certificate. A root whose `kid` is not its certificate's is left out;
+   each is believed until its `notAfter`, and not after. It keeps them
+   (`OperatorRoots`, `operators.json` beside the account), and reads them
+   again with every status list; an EMP that gives none leaves those read
+   before. With them it checks the stations it could not prove
+   ([Step 7](#step-7---app-afterwards)).
+3. It reads the EMP's ticket issuers (`GET /api/v1/tickets/issuers`) and its
    status list (`GET /api/v1/tickets/status`, a COSE_Sign) - checked with the
    shared code of WWCP_Core (`TicketStatusList.TryVerify`): signed by one of
    those issuers, of this EMP, not over. A ticket it keeps that is on the list
    was taken back - on another device of the account, by the driver, by the
    EMP's operator - and is deleted with its key. A list that does not hold
    deletes nothing.
-3. It deletes the tickets that are over without having been shown.
-4. It asks for as many as are missing: each with a key of its own, of the
+4. It deletes the tickets that are over without having been shown.
+5. It asks for as many as are missing: each with a key of its own, of the
    first algorithm the EMP lists; `nbf` the start of this day in UTC, `exp`
    that and the profile's days; the profile's limits; the conditions the EMP
    requires of the account. Signed by the ticket key and the account key, as
@@ -135,11 +146,18 @@ the driver's cost.
    minute.
 3. **[App]** checks (`StationChallenge.TryRead`): signed by the key of the
    first certificate of the chain, with its algorithm; the app's nonce; the
-   EVSE the driver picked among the station's. Where the app holds roots of
-   operators, the chain has to lead to one of them - the station is then
-   **proven**, and a station of an operator it does not know is shown no
-   ticket. Where it holds none - offline, say - it goes on, and keeps the
-   challenge with the ticket, to be checked afterwards.
+   EVSE the driver picked among the station's. It proves the station by the
+   roots of the CPO of that EVSE it holds, as the EMP gave them (the paper's
+   §13; `OperatorRoots.For`, the EVSE's id beginning with the CPO's). Where it
+   holds roots of that CPO, the chain has to lead to one of them - the station
+   is then **proven**, there and then, offline too; one that leads to none is
+   none of that CPO's, and is shown no ticket. Where it holds none of that
+   CPO - one the EMP does not know, roots not read yet, or none good any more
+   -, it goes on **not proven**, and keeps the challenge with the ticket, to
+   be checked afterwards. The start does not rest on the root (§10.8, step 7):
+   a start request is good at the station whose challenge it carries alone,
+   for an EVSE that challenge names. What the root proves is where the driver
+   charged, and that the ticket went to the CPO and to nobody else.
 
    A station whose key has no certificate yet signs without `x5chain`,
    naming its key by its `kid`, the SHA-256 of its SubjectPublicKeyInfo, in
@@ -283,11 +301,24 @@ out of reach -, that one is over, stopped by the station.
 ## Step 7 - [App] Afterwards
 
 Once the station is online again, the CPO sends the CDR to the EMP, its token
-the ticket's id; the EMP bills the account. **Open:** the app does not yet
-ask the EMP what became of a ticket shown at a station, nor check the
-station's challenge afterwards against the operator's root - which a phone
-offline does not hold, and which the EMP might hand out with the tickets (the
-paper's §13).
+the ticket's id; the EMP bills the account.
+
+Once the app is online again and reads the roots of the EMP's CPOs - with the
+tickets, with every status list -, it **checks the challenges it kept** of the
+stations it could not prove (the paper's §10.5 and §13;
+`Smartphone.CheckStationsAfterwards`, `StationChallenge.TryProve`): against the
+roots of the CPO of the session's EVSE, the certificates as they were when it
+read the challenge. A chain that leads to one of them is proven now
+(`StationStart.CheckedAt`, `"checkedAt"` of the session's `"station"`); one that
+leads to none **does not hold** (`StationStart.DoesNotHold`, `"doesNotHold"`),
+and is told to the driver - the session's page says so in red, and the log: the
+ticket may have gone to somebody else than the operator. A challenge is
+checked once. A station of a CPO the EMP still gives no root of stays not
+proven, to be checked again with the next roots; a station whose key has no
+certificate holds no chain to check, and stays not proven.
+
+**Open:** the app does not yet ask the EMP what became of a ticket shown at a
+station.
 
 
 ## Who carries the risk
@@ -307,7 +338,7 @@ lock.
 | The phone offline, the station online: the CSMS asking the EMP | [Who is offline](#who-is-offline) |
 | NFC and BLE themselves, in the apps | [Step 3](#step-3---app--station-the-ticket-and-the-start-request) |
 | The format of the meter values over BLE, in the paper's §10.7 | [Step 5](#step-5---app-while-it-charges) |
-| The station's challenge checked afterwards; the roots of operators on the phone | [Step 7](#step-7---app-afterwards) |
+| How OCPI itself carries a CPO's roots to the EMP: entered by its operator for now | the paper's §13 |
 | What became of a ticket shown, asked of the EMP | [Step 7](#step-7---app-afterwards) |
 
 
@@ -315,7 +346,7 @@ lock.
 
 | | |
 |---|---|
-| EMP | the offline profile, the ticket issuers and the signed status list (EMP 8ffae1b and later) |
+| EMP | the offline profile, the ticket issuers and the signed status list (EMP 8ffae1b and later); the roots of its CPOs (`GET /api/v1/tickets/operators`) |
 | WWCP_Core | the ticket's format and the status list, read by the EMP and a station alike (`WWCP_CoreData/ChargingTickets`) |
-| Smartphone | tickets kept as the profile says ([`Smartphone.Offline.cs`](../Smartphone/Smartphone.Offline.cs)); the status list checked; the station's challenge read, the start and stop requests of version 2, the map and the station's answer to a start and to a stop, the BLE framing, the meter values the station indicates ([`Provider/TicketStation.cs`](../Smartphone/Provider/TicketStation.cs)); the session of a charge the station started, with its meter values checked ([`Charging/StationStart.cs`](../Smartphone/Charging/StationStart.cs)); a station in its tests that checks as §10.8 says ([`SmartphoneTests/TestStation.cs`](../SmartphoneTests/TestStation.cs)) |
+| Smartphone | tickets kept as the profile says ([`Smartphone.Offline.cs`](../Smartphone/Smartphone.Offline.cs)); the status list checked; the roots of the EMP's CPOs kept ([`Provider/OperatorRoots.cs`](../Smartphone/Provider/OperatorRoots.cs)), a station proven by them at once or its challenge checked afterwards; the station's challenge read, the start and stop requests of version 2, the map and the station's answer to a start and to a stop, the BLE framing, the meter values the station indicates ([`Provider/TicketStation.cs`](../Smartphone/Provider/TicketStation.cs)); the session of a charge the station started, with its meter values checked ([`Charging/StationStart.cs`](../Smartphone/Charging/StationStart.cs)); a station in its tests that checks as §10.8 says ([`SmartphoneTests/TestStation.cs`](../SmartphoneTests/TestStation.cs)) |
 | Station, CSMS | nothing of it yet |

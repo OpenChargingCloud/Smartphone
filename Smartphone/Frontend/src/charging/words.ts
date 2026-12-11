@@ -189,7 +189,10 @@ export function liveLinkInWords(Session: ChargingSession): string {
 function stationInWords(Session: ChargingSession, Station: StationStart, Link: LiveLinkFollow): string {
 
     const party  = Session.ticket?.party ?? 'the e-mobility provider';
-    const how    = `Started on its charging ticket at the station ${Station.station}, offline${Station.proven ? '' : Station.certified === false ? ' - a station whose key has no certificate yet: not proven, and its signature not checked yet' : ' - a station not proven by a root of its operator yet'}, and stopped there alone.`;
+    const how    = `Started on its charging ticket at the station ${Station.station}, offline${Station.proven ? '' : typeof Station.doesNotHold === 'string' ? ' - a station whose challenge does not hold' : Station.certified === false ? ' - a station whose key has no certificate yet: not proven, and its signature not checked yet' : ' - a station not proven by a root of its operator yet'}, and stopped there alone.` +
+                   (typeof Station.doesNotHold === 'string'
+                        ? ` Checked afterwards, its key is not one of its operator's: its charging ticket may have gone to somebody else than the operator - tell ${party}.`
+                        : '');
 
     if (Link.refused)
         return `${how} This phone stopped it: ${Link.wrong !== null ? 'a signed meter value after its start' : 'its signed start meter value'} is a wrong one. ` +

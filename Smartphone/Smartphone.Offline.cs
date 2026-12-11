@@ -75,6 +75,10 @@ namespace cloud.charging.open.Smartphone
 
         private          TicketStatusList?  ticketStatus;
 
+        private          OperatorRoots?     operatorRoots;
+        private          Boolean            operatorRootsLoaded;
+        private readonly Lock               operatorRootsLock  = new ();
+
         #endregion
 
         #region Properties
@@ -85,6 +89,32 @@ namespace cloud.charging.open.Smartphone
         /// </summary>
         public TicketStatusList? TicketStatus
             => ticketStatus;
+
+        /// <summary>
+        /// The roots of the CPOs the provider knows, as it gave them the last
+        /// time this phone asked - kept, for a station offline -, or null.
+        /// </summary>
+        public OperatorRoots? OperatorRoots
+        {
+            get
+            {
+                lock (operatorRootsLock)
+                {
+
+                    if (!operatorRootsLoaded)
+                    {
+                        operatorRoots        = LoadOperatorRoots();
+                        operatorRootsLoaded  = true;
+                    }
+
+                    return operatorRoots;
+
+                }
+            }
+        }
+
+        private String OperatorRootsFile
+            => Path.Combine(ProviderPath, "operators.json");
 
         #endregion
 
@@ -244,7 +274,7 @@ namespace cloud.charging.open.Smartphone
         /// </summary>
         /// <param name="Station">The station, over NFC or BLE.</param>
         /// <param name="EVSEId">The EVSE the driver picked.</param>
-        /// <param name="OperatorRoots">The roots of operators this phone holds, to prove the station by - none, where it holds none: then it checks the challenge afterwards.</param>
+        /// <param name="OperatorRoots">The roots of the station's operator to prove it by - by default those of its CPO the provider gave (<see cref="OperatorRoots"/>); none, where it holds none: then it checks the challenge afterwards.</param>
         /// <param name="CancellationToken">To stop.</param>
         public async Task<(StationResult? Result, String? Error)> StartAtStationAsync(ITicketStation                          Station,
                                                                                       String                                  EVSEId,
@@ -338,7 +368,7 @@ namespace cloud.charging.open.Smartphone
         /// </summary>
         /// <param name="Station">The station, over NFC or BLE.</param>
         /// <param name="TicketId">The ticket the charge was started on.</param>
-        /// <param name="OperatorRoots">The roots of operators this phone holds.</param>
+        /// <param name="OperatorRoots">The roots of the station's operator to prove it by - by default those of its CPO the provider gave.</param>
         /// <param name="CancellationToken">To stop.</param>
         public async Task<(StationResult? Result, String? Error)> StopAtStationAsync(ITicketStation                          Station,
                                                                                      String                                  TicketId,
@@ -428,7 +458,7 @@ namespace cloud.charging.open.Smartphone
         /// </summary>
         /// <param name="Station">The station, over BLE.</param>
         /// <param name="SessionId">The session it started.</param>
-        /// <param name="OperatorRoots">The roots of operators this phone holds, for a stop.</param>
+        /// <param name="OperatorRoots">The roots of the station's operator, for a stop - by default those of its CPO the provider gave.</param>
         /// <param name="CancellationToken">To stop following.</param>
         public async Task<(ChargingSession? Session, String? Error)> FollowStationAsync(ITicketStation                          Station,
                                                                                        String                                  SessionId,
@@ -634,9 +664,10 @@ namespace cloud.charging.open.Smartphone
 
         /// <summary>
         /// The station's challenge to the given nonce, read, and naming the
-        /// given EVSE - or why not.
+        /// given EVSE - proven by the given roots, or by those of the EVSE's
+        /// CPO this phone holds, where it holds any -, or why not.
         /// </summary>
-        private static async Task<(StationChallenge? Challenge, String? Error)> ChallengeOfAsync(ITicketStation                          Station,
+        private async Task<(StationChallenge? Challenge, String? Error)> ChallengeOfAsync(ITicketStation                          Station,
                                                                                                  Byte[]                                  Nonce,
                                                                                                  String                                  EVSEId,
                                                                                                  IReadOnlyCollection<BCX509Certificate>? OperatorRoots,
@@ -655,7 +686,13 @@ namespace cloud.charging.open.Smartphone
                 return (null, $"The station gave no challenge: {e.Message}");
             }
 
-            if (!StationChallenge.TryRead(signed, Nonce, OperatorRoots ?? [], Now, out var challenge, out var bad))
+            // The roots of the CPO of the EVSE, as the provider gave them: a
+            // station that leads to none of them is none of that CPO's. Where
+            // this phone holds none of the CPO, the station is not proven, and
+            // its challenge is checked afterwards (Charging Tickets 0.4, §13).
+            var roots = OperatorRoots ?? this.OperatorRoots?.For(EVSEId, Now) ?? [];
+
+            if (!StationChallenge.TryRead(signed, Nonce, roots, Now, out var challenge, out var bad))
                 return (null, bad);
 
             if (!challenge.Names(EVSEId))
@@ -729,6 +766,11 @@ namespace cloud.charging.open.Smartphone
         private async Task<(TicketStatusList? Status, String? Error)> TicketStatusOfAsync(ProviderAccount Account)
         {
 
+            // The roots of the provider's CPOs, read again with every status
+            // list (Charging Tickets 0.4, §10.2) - and the challenges of the
+            // stations not proven yet checked against them.
+            await ReadOperatorRootsAsync(Account);
+
             var client        = ClientOf(Account);
             var issuersAsked  = await client.TicketIssuersAsync();
 
@@ -791,6 +833,139 @@ namespace cloud.charging.open.Smartphone
                 DeleteTicket(ticket, $"it was taken back at {Account.Party}, as its status list of {list.IssuedAt:o} says");
 
             return (list, null);
+
+        }
+
+        #endregion
+
+        #region (private) ReadOperatorRootsAsync(Account)
+
+        /// <summary>
+        /// The roots of the CPOs the provider knows, read and kept - those that
+        /// do not hold left out, and said why -, and the challenges of the
+        /// stations this phone could not prove checked against them. Where the
+        /// provider gives none, the roots read before are kept: each believed
+        /// until its "notAfter".
+        /// </summary>
+        private async Task ReadOperatorRootsAsync(ProviderAccount Account)
+        {
+
+            var asked = await ClientOf(Account).TicketOperatorsAsync();
+
+            if (!asked.Success || asked.JSON is not JObject json)
+            {
+                Log.Warning($"{Account.Party} did not say the roots of its CPOs: {asked.Problem}", "provider", "offline");
+                return;
+            }
+
+            if (!Provider.OperatorRoots.TryParse(Account.Party, json, TimeProvider.GetUtcNow(), out var roots, out var skipped, out var error))
+            {
+                Log.Warning(error, "provider", "offline");
+                return;
+            }
+
+            foreach (var why in skipped)
+                Log.Warning($"A root of a CPO of {Account.Party} is left out: {why}", "provider", "offline");
+
+            lock (operatorRootsLock)
+            {
+                operatorRoots        = roots;
+                operatorRootsLoaded  = true;
+            }
+
+            if (!TryWriteOwnerOnly(OperatorRootsFile, roots.ToStorageJSON(), out var notKept))
+                Log.Warning($"The roots of the CPOs of {Account.Party} could not be kept: {notKept}", "provider", "offline");
+
+            CheckStationsAfterwards(roots);
+
+        }
+
+        #endregion
+
+        #region (private) LoadOperatorRoots()
+
+        /// <summary>
+        /// The roots of the CPOs as this phone kept them, of the provider of its
+        /// account - or null.
+        /// </summary>
+        private OperatorRoots? LoadOperatorRoots()
+        {
+
+            if (!File.Exists(OperatorRootsFile))
+                return null;
+
+            try
+            {
+
+                using var reader = new JsonTextReader(new StringReader(File.ReadAllText(OperatorRootsFile))) { DateParseHandling = DateParseHandling.None };
+
+                return JObject.Load(reader) is JObject json &&
+                       Provider.OperatorRoots.TryParseStorage(json) is OperatorRoots roots &&
+                       roots.EMSP == provider?.Party
+                           ? roots
+                           : null;
+
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException)
+            {
+                Log.Warning($"The roots of the CPOs in '{OperatorRootsFile}' could not be read: {e.Message}", "provider", "offline");
+                return null;
+            }
+
+        }
+
+        #endregion
+
+        #region (private) CheckStationsAfterwards(Roots)
+
+        /// <summary>
+        /// The challenges of the stations this phone could not prove when it
+        /// read them, checked against the roots of their CPOs the provider gives
+        /// now (Charging Tickets 0.4, §10.5 and §13), their certificates as they
+        /// were when the challenge was read: a challenge whose chain leads to
+        /// one of them is proven now; one that leads to none does not hold, and
+        /// is told to the driver - the session says so, and the log. A station
+        /// of a CPO the provider still gives no root of stays not proven; one
+        /// whose key has no certificate holds no chain to check.
+        /// </summary>
+        private void CheckStationsAfterwards(OperatorRoots Roots)
+        {
+
+            var now = TimeProvider.GetUtcNow();
+
+            foreach (var session in Sessions.All().Where(session => session.AtStation?.IsToBeChecked == true && session.Ticket is not null))
+            {
+
+                var roots = Roots.For(session.EVSEId, now);
+
+                if (roots.Count == 0)
+                    continue;
+
+                if (!TryReadTicket(session.Ticket!.Id, out var ticket, out _) || ticket.Challenge is not Byte[] challenge)
+                    continue;
+
+                var holds = StationChallenge.TryProve(challenge, roots, session.StartedAt, out var doesNotHold);
+
+                if (!Sessions.TryCheckStation(session.Id,
+                                              atStation => holds
+                                                               ? atStation with { Proven = true,  CheckedAt = now }
+                                                               : atStation with { CheckedAt = now, DoesNotHold = doesNotHold },
+                                              out _,
+                                              out var notKept))
+                {
+                    Log.Warning($"The challenge of the station {session.AtStation!.Station} of the session {session.Id} was checked, and this phone could not keep what came of it: {notKept}", "provider", "charging", "offline");
+                    continue;
+                }
+
+                if (holds)
+                    Log.Notice($"The station {session.AtStation!.Station} of the session {session.Id} at {session.EVSEId} is proven now: its challenge leads to a root of its operator, as {Roots.EMSP} gives them.",
+                               "provider", "charging", "offline");
+
+                else
+                    Log.Warning($"The challenge of the station {session.AtStation!.Station} of the session {session.Id} at {session.EVSEId} does not hold: {doesNotHold?.TrimEnd('.')}. The ticket {ticket.Id} may have gone to somebody else than the operator - it is to be told to {Roots.EMSP}.",
+                                "provider", "charging", "offline");
+
+            }
 
         }
 
@@ -880,9 +1055,10 @@ namespace cloud.charging.open.Smartphone
             var status = ticketStatus;
 
             return new JObject(
-                       new JProperty("profile",  Standing?.Offline?.ToJSON()),
-                       new JProperty("kept",     OfflineTickets().Count),
-                       new JProperty("status",   status is null
+                       new JProperty("profile",    Standing?.Offline?.ToJSON()),
+                       new JProperty("kept",       OfflineTickets().Count),
+                       new JProperty("operators",  OperatorRoots?.ToJSON(TimeProvider.GetUtcNow())),
+                       new JProperty("status",     status is null
                                                      ? null
                                                      : new JObject(
                                                            new JProperty("issuedAt",  status.IssuedAt.ToString("o")),

@@ -1,4 +1,4 @@
-import { api, type AccountTicketLimits, type ProviderAccount, type ProviderOffline, type ProviderSettings, type ProviderStanding, type TicketConditions } from '../api/client';
+import { api, type AccountTicketLimits, type ProviderAccount, type ProviderOffline, type ProviderOperators, type ProviderSettings, type ProviderStanding, type TicketConditions } from '../api/client';
 import { auth } from '../auth';
 import { dayAndTime } from '../charging/words';
 import { must } from '@node/html';
@@ -32,6 +32,25 @@ export function limitsInWords(Limits: AccountTicketLimits): string[] {
     if (Limits.maxOpenTickets  !== undefined) words.push(`${Limits.maxOpenTickets} open at once at the most`);
 
     return words;
+
+}
+
+/**
+ * The roots of the CPOs the provider gave, in words: which CPOs, how many
+ * roots, and when they were read - a station of those CPOs is proven there
+ * and then, offline too; one of another is checked afterwards.
+ */
+export function operatorsInWords(Operators: ProviderOperators | null): string {
+
+    if (Operators === null)
+        return 'no roots of its CPOs read yet: a station is checked afterwards, once the provider gives them';
+
+    const good = Operators.operators.filter(op => op.roots > 0);
+
+    if (good.length === 0)
+        return `no root good now, as the provider gave them at ${dayAndTime(Operators.readAt)}: a station is checked afterwards`;
+
+    return `${good.map(op => `${op.cpo} (${op.roots} root${op.roots === 1 ? '' : 's'})`).join(', ')}, as the provider gave them at ${dayAndTime(Operators.readAt)}: a station of these is proven there and then, one of another checked afterwards`;
 
 }
 
@@ -220,6 +239,7 @@ export const providerPage: Page = {
                             ${kv('Kept',          html`<span id="provider-offline-kept">${offline.kept} of ${offline.profile.count}</span>`)}
                             ${kv('Each',          `${offlineLimitsInWords(offline.profile.limits).join(', ')}, good for ${offline.profile.validityDays} day(s) from the start of the day (UTC)`)}
                             ${offline.status !== null ? kv('Taken back', html`<span id="provider-offline-status">${offline.status.revoked}, as the provider's list of ${dayAndTime(offline.status.issuedAt)} says</span>`) : nothing}
+                            ${kv('Operators',     html`<span id="provider-offline-operators">${operatorsInWords(offline.operators ?? null)}</span>`)}
                         </div>
 
                         ${mayCharge ? html`

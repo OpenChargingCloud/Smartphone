@@ -206,6 +206,21 @@ namespace cloud.charging.open.Smartphone.Provider
 
         #endregion
 
+        #region TicketOperatorsAsync()
+
+        /// <summary>
+        /// GET /api/v1/tickets/operators: the roots of the CPOs the provider
+        /// knows, each CPO's root certificates its stations' keys are certified
+        /// up to (Charging Tickets 0.4, §10.2, §13) - asked for with the
+        /// account: what the list tells is with whom the provider peers, and
+        /// so it is given to the apps of its accounts alone.
+        /// </summary>
+        public Task<EMSPAnswer> TicketOperatorsAsync()
+
+            => SignedInAsync(HTTPMethod.GET, "api/v1/tickets/operators", null);
+
+        #endregion
+
         #region TicketIssuersAsync() / TicketStatusAsync()
 
         /// <summary>

@@ -174,12 +174,27 @@ describe('the e-mobility provider', () => {
         assert.equal(root.querySelector('#provider-offline-kept')!.textContent, '1 of 3');
         assert.match(root.querySelector('#provider-offline')!.textContent!, /20 kWh, good for 7 day\(s\)/);
         assert.match(root.querySelector('#provider-offline-status')!.textContent!, /^2, as the provider's list/);
+        assert.match(root.querySelector('#provider-offline-operators')!.textContent!, /^no roots of its CPOs read yet/);
 
         root.querySelector<HTMLButtonElement>('#provider-keep-offline')!.click();
 
         await until(() => root.querySelector('#provider-offline-kept')?.textContent === '3 of 3', 'no more tickets were kept');
 
         assert.match(root.querySelector('#provider-note')!.textContent!, /3 ticket\(s\) kept/);
+
+    });
+
+    it('shows the roots of the CPOs the provider gave', async () => {
+
+        current = { ...phone1, offline: { profile: { limits: { kWh: 20 }, validityDays: 7, count: 3, notBefore: 'startOfDayUTC' },
+                                          kept: 3,
+                                          status: null,
+                                          operators: { readAt: '2026-12-11T20:00:00Z', operators: [ { cpo: 'DE*GEF', roots: 2 }, { cpo: 'DE*XYZ', roots: 1 } ] } } };
+
+        const root = await open(providerPage, '/configuration/provider', [ 'provider:read' ],
+                                smartphone, root => root.querySelector('#provider-offline') !== null);
+
+        assert.match(root.querySelector('#provider-offline-operators')!.textContent!, /^DE\*GEF \(2 roots\), DE\*XYZ \(1 root\), as the provider gave them at [^]*proven there and then/);
 
     });
 

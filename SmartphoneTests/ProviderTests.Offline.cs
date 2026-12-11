@@ -58,7 +58,8 @@ namespace cloud.charging.open.Smartphone.Tests
         /// An account with tickets kept for a station offline, and a station
         /// that holds the provider's issuers and its status list.
         /// </summary>
-        private async Task<(IReadOnlyList<IssuedTicket> Kept, TestStation Station)> WithOfflineTickets(Int32 Count = 3)
+        private async Task<(IReadOnlyList<IssuedTicket> Kept, TestStation Station)> WithOfflineTickets(Int32         Count    = 3,
+                                                                                                       TestStation?  Station  = null)
         {
 
             await WithAnAccount();
@@ -70,7 +71,7 @@ namespace cloud.charging.open.Smartphone.Tests
             Assert.That(error,       Is.Null);
             Assert.That(kept.Count,  Is.EqualTo(Count));
 
-            var station = new TestStation();
+            var station = Station ?? new TestStation();
             station.SetTicketIssuers(emsp.IssuerCertificates);
 
             Assert.That(station.SetTicketStatus(emsp.StatusList()), Is.True, "the station took no status list");
