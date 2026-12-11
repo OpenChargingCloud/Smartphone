@@ -346,7 +346,7 @@ lock.
 
 | | |
 |---|---|
-| EMP | the offline profile, the ticket issuers and the signed status list (EMP 8ffae1b and later); the roots of its CPOs (`GET /api/v1/tickets/operators`) |
+| EMP | the offline profile, the ticket issuers and the signed status list (EMP 8ffae1b and later); the roots of its CPOs (`GET /api/v1/tickets/operators`, EMP 1439491 and later) |
 | WWCP_Core | the ticket's format and the status list, read by the EMP and a station alike (`WWCP_CoreData/ChargingTickets`) |
 | Smartphone | tickets kept as the profile says ([`Smartphone.Offline.cs`](../Smartphone/Smartphone.Offline.cs)); the status list checked; the roots of the EMP's CPOs kept ([`Provider/OperatorRoots.cs`](../Smartphone/Provider/OperatorRoots.cs)), a station proven by them at once or its challenge checked afterwards; the station's challenge read, the start and stop requests of version 2, the map and the station's answer to a start and to a stop, the BLE framing, the meter values the station indicates ([`Provider/TicketStation.cs`](../Smartphone/Provider/TicketStation.cs)); the session of a charge the station started, with its meter values checked ([`Charging/StationStart.cs`](../Smartphone/Charging/StationStart.cs)); a station in its tests that checks as §10.8 says ([`SmartphoneTests/TestStation.cs`](../SmartphoneTests/TestStation.cs)) |
 | Station, CSMS | nothing of it yet |
