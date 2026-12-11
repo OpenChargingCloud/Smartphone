@@ -3,6 +3,7 @@ import * as L from 'leaflet';
 import { api, ticketLimitChoices, type ChargingLocation, type EVSE, type LocationCheck, type MapData, type TicketLimits, type TransactionLimit } from '../api/client';
 import { auth } from '../auth';
 import { withHandOverTo } from './handOver';
+import { scanPath } from './scan';
 import { availability, maxPowerKW, positionOf, search, standardWord, stationStatus, statusClass, statusWord, webPaymentOf, webPaymentWord } from '../map/stations';
 import { dayAndTime, money } from '../charging/words';
 import { toURL } from '@node/basePath';
@@ -123,6 +124,12 @@ export const mapPage: Page = {
                                 title="Show where this device is on the map">
                             <i class="fa-solid fa-location-crosshairs"></i> ${locating ? 'Locating ...' : 'Locate me'}
                         </button>
+
+                        ${mayCharge ? html`
+                            <a id="scan-qr-code" class="btn" href="${toURL(scanPath)}" title="Read the QR code on the display of a charge point">
+                                <i class="fa-solid fa-qrcode"></i> Scan
+                            </a>
+                        ` : nothing}
 
                     </div>
 

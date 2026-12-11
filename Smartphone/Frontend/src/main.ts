@@ -20,6 +20,7 @@ import { locationPage } from './pages/location';
 import { mapPage } from './pages/map';
 import { mapSettingsPage } from './pages/mapSettings';
 import { providerPage } from './pages/provider';
+import { scanPage, scanPath } from './pages/scan';
 import { sessionPage } from './pages/session';
 
 // What a smartphone has pages for of its own: the map of charging stations,
@@ -85,6 +86,7 @@ startNode({
         '/charging':                chargingPage,
         '/charging/history':        historyPage,
         [handOverPath]:             handOverPage,
+        [scanPath]:                 scanPage,
         '/charging/sessions/:id':   sessionPage,
 
         '/configuration':           configurationPage,

@@ -646,3 +646,38 @@ table.records.session-table {
     }
 
 }
+
+
+// The scan page: what the camera sees, as wide as the card and no wider than a
+// phone held upright, while it looks for the QR code of a charge point.
+.scan-page {
+
+    .scan-video {
+        display:        block;
+        width:          100%;
+        max-width:      28rem;
+        border-radius:  0.5rem;
+        background:     #000;
+    }
+
+    .scan-video[hidden] {
+        display:        none;
+    }
+
+    .scan-form {
+        display:        flex;
+        flex-wrap:      wrap;
+        gap:            0.5rem;
+        align-items:    flex-end;
+        margin-block:   1rem;
+
+        label {
+            flex:       1 1 16rem;
+        }
+
+        input {
+            width:      100%;
+        }
+    }
+
+}

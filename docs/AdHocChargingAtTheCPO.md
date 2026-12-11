@@ -15,7 +15,9 @@ There are two ways to the web payment page:
 - **Path A - the map:** the driver picks a station in the app, the app checks
   it and opens the web payment page the station's signed data names.
 - **Path B - the dynamic QR code:** the driver stands in front of the charge
-  point and scans the QR code on its display, which changes every few seconds.
+  point and scans the QR code on its display, which changes every few seconds -
+  in the app, which checks the station before it opens the page, or with the
+  phone's camera, in a browser.
 
 From the payment on, both paths are the same.
 
@@ -72,7 +74,10 @@ sequenceDiagram
     rect rgba(127,127,127,0.1)
     Note over D,S: Path B - the dynamic QR code
     S-->>D: QR code with EVSE and TOTP
-    D->>P: opens its URL
+    D->>A: scans it in the app
+    A->>N: proof of the station of that EVSE
+    A->>A: verify, and the host of the QR code against the signed webPaymentURL
+    D->>P: opens its URL, with handOverTo
     P->>C: TOTP valid for this EVSE now?
     C->>S: NotifyWebPaymentStarted
     end
@@ -233,10 +238,36 @@ and implemented in [Hermod](https://github.com/Vanaheimr/Hermod) (`Hermod/TOTP`)
 and [TOTP.ts](https://github.com/OpenChargingCloud/TOTP.TS); see also
 [DynamicQRCodes](https://github.com/OpenChargingCloud/DynamicQRCodes).
 
-### B2 - The driver scans it
+### B2 - The driver scans it - in the app
 
-With the phone's camera. The browser - not the app - opens the URL: the CPO's
-web payment page for exactly this EVSE.
+Under **Map → Scan**, the page **Scan a charge point**: with the camera, where
+the browser reads QR codes itself (`BarcodeDetector`, as Chrome on Android
+has it), else by pasting or typing what the QR code says. The app
+
+1. takes only an `https` URL;
+2. finds the charge point it names on the map: where the EVSE ID stands is the
+   CPO's own `URLTemplate`, so it is looked for in every segment of the path and
+   every value of the query, percent-decoded, its asterisks left out and its
+   letters compared in capitals - and it must name **exactly one** charge point
+   of the map;
+3. checks its station as [A2](#a2---opening-a-pin-checks-the-station) to
+   [A4](#a4---what-is-signed-about-it) do;
+4. compares the **host of the QR code** - port included - with that of the
+   web payment page the proof of the station names
+   ([A5](#a5---opening-the-web-payment-page));
+5. and only where the proofs hold and the two hosts are the same, offers **Pay
+   at this charge point**: the URL of the QR code with `handOverTo` added, as
+   the map adds it ([A5](#a5---opening-the-web-payment-page)), so that the page
+   sends the driver back with the hand-over
+   ([Step 2](#step-2---handing-the-session-over-to-the-app)).
+
+A QR code leading elsewhere is not opened from the app: a hand-over from there
+would not be taken anyway. Nothing is sent anywhere before the driver opens
+the page, and the app keeps nothing of what was read.
+
+Scanned with the phone's camera app instead, the **browser** opens the URL -
+the CPO's web payment page for exactly this EVSE -, and the app checks nothing
+before: see [B4](#b4---checking-the-station-in-the-app-as-well-recommended).
 
 ### B3 - [CPO] The CSMS checks the one-time password
 
@@ -254,8 +285,10 @@ its display.
 ### B4 - Checking the station in the app as well (recommended)
 
 The dynamic QR code is not signed by anybody and is no part of the station's
-proof. So, before paying, the driver opens the same station in the app - the
-search finds it by the EVSE ID printed at the charge point - and the app checks
+proof. Scanned in the app ([B2](#b2---the-driver-scans-it---in-the-app)), this
+is done already. Scanned in a browser, before paying the driver opens the same
+station in the app - the search finds it by the EVSE ID printed at the charge
+point - and the app checks
 it exactly as in [A2](#a2---opening-a-pin-checks-the-station) to
 [A4](#a4---what-is-signed-about-it): the signed price, the meter's key and the
 signed web payment URL. The app needs this station checked anyway to take over
@@ -312,9 +345,10 @@ which names them.
 
 6. Where the app opened the page with `handOverTo`, the page **sends the
    driver back** there once the session started, the URL of the hand-over
-   added as `handOver` - and nothing else. Where it was opened with none - by
-   the QR code of [Path B](#path-b---scanning-the-dynamic-qr-code), say - it
-   shows the URL of the hand-over, to copy.
+   added as `handOver` - and nothing else. The app adds it on both paths. Where
+   the page was opened with none - by the QR code of
+   [Path B](#path-b---scanning-the-dynamic-qr-code) scanned in a browser, say -
+   it shows the URL of the hand-over, to copy.
 
 What else a hand-over must and should be is
 [WebPaymentPageInterface.md, The hand-over](WebPaymentPageInterface.md#the-hand-over).
@@ -653,14 +687,16 @@ dispute link, the driver is told to dispute the session at the page.
 
 ## Gaps and open points
 
-- **The app does not read the dynamic QR code.** It is opened by the browser;
-  the app does not take the EVSE ID out of it, and does not compare the host of
-  its URL with the signed `webPaymentURL` - the format of the URL is the CPO's
-  own template, and nothing says the two have to be the same site.
+- **The app reads the dynamic QR code with the camera only where the browser
+  reads QR codes itself** (`BarcodeDetector`: Chrome on Android, not Safari on
+  iOS or Firefox); elsewhere what it says is pasted or typed. It finds the EVSE
+  ID by guessing where the CPO's `URLTemplate` put it, and a CPO whose web
+  payment page is at another host than its QR codes lead to is not paid at
+  from the app.
 - **The page sends the driver back only where the app opened it**
-  (`handOverTo`). Opened by the QR code of a charge point, in a browser, it
-  knows no app: the driver copies the URL of the hand-over then - there is no
-  QR code of it the app scans, and no address every app answers at, as an
+  (`handOverTo`). Opened by the QR code of a charge point scanned in a browser,
+  it knows no app: the driver copies the URL of the hand-over then - there is
+  no QR code of it the app scans, and no address every app answers at, as an
   Android App Link or an iOS Universal Link would be. Nor does a static
   `webPaymentURL` tell the page which EVSE was picked in the app.
 - **Not everything is bound to the CPO:** a link at another host than that of
@@ -705,6 +741,7 @@ dispute link, the driver is told to dispute the session at the page.
 | A1 | [`Smartphone/Roaming/RoamingNetworkClient.cs`](../Smartphone/Roaming/RoamingNetworkClient.cs), [`RoamingNetworkStatus.cs`](../Smartphone/Roaming/RoamingNetworkStatus.cs), [`Frontend/src/pages/map.ts`](../Smartphone/Frontend/src/pages/map.ts) |
 | A2-A5 | [`Smartphone/Roaming/StationCheck.cs`](../Smartphone/Roaming/StationCheck.cs) |
 | A5, 2 | where the page hands over to: [`Frontend/src/pages/handOver.ts`](../Smartphone/Frontend/src/pages/handOver.ts) |
+| B2 | the dynamic QR code read in the app: [`Frontend/src/pages/scan.ts`](../Smartphone/Frontend/src/pages/scan.ts) |
 | 2 | [`Smartphone/HTTPAPI/SmartphoneHTTPAPI.Charging.cs`](../Smartphone/HTTPAPI/SmartphoneHTTPAPI.Charging.cs), [`Smartphone/Smartphone.LiveLinks.cs`](../Smartphone/Smartphone.LiveLinks.cs), [`Smartphone/Charging/WebPaymentHandOver.cs`](../Smartphone/Charging/WebPaymentHandOver.cs) |
 | 3 | [`Smartphone/Charging/LiveLinkFollow.cs`](../Smartphone/Charging/LiveLinkFollow.cs), [`Smartphone/Smartphone.Evidence.cs`](../Smartphone/Smartphone.Evidence.cs), [`Charging/SessionEvidence.cs`](../Smartphone/Charging/SessionEvidence.cs) |
 | 4 | [`Smartphone/Charging/SessionCheck.cs`](../Smartphone/Charging/SessionCheck.cs) |

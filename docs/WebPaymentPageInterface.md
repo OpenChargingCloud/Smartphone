@@ -111,8 +111,13 @@ https://pay.gef.example/stations/S2?handOverTo=https%3A%2F%2Fphone.example%2Fcha
   by its host, before it does: `handOverTo` is what anybody can put into a
   link to the page, and the URL of the hand-over is a secret of the session
   (see [Security](#security)).
-- Opened with no `handOverTo` - by the QR code of a charge point, say -, it
-  shows the URL of the hand-over as a link or as text to copy, as before.
+- The phone adds `handOverTo` to the URL of a dynamic QR code it read as
+  well, where that leads to the host of the web payment page the proof of the
+  station names: the page must take it beside the EVSE and the one-time
+  password of its `URLTemplate`.
+- Opened with no `handOverTo` - by the QR code of a charge point scanned in a
+  browser, say -, it shows the URL of the hand-over as a link or as text to
+  copy, as before.
 
 The phone takes nothing as the driver arrives: its page says the station, the
 charge point and the host of the hand-over, and takes it over once the driver
@@ -533,8 +538,9 @@ stopped, what was disputed and what the page answered.
 
 ## Open points
 
-- **The page sends the driver back only where the phone opened it.** Opened
-  by the QR code of a charge point it knows no `handOverTo`, and the driver
+- **The page sends the driver back only where the phone opened it** - from
+  its map, or from a dynamic QR code read in the app. Opened by the QR code of
+  a charge point scanned in a browser it knows no `handOverTo`, and the driver
   copies the URL of the hand-over. An address every app answers at - an
   Android App Link, an iOS Universal Link - would spare that, or a QR code of
   that URL the phone scans; there is neither.
