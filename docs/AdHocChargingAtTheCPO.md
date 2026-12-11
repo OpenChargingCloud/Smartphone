@@ -240,9 +240,10 @@ and [TOTP.ts](https://github.com/OpenChargingCloud/TOTP.TS); see also
 
 ### B2 - The driver scans it - in the app
 
-Under **Map → Scan**, the page **Scan a charge point**: with the camera, where
-the browser reads QR codes itself (`BarcodeDetector`, as Chrome on Android
-has it), else by pasting or typing what the QR code says. The app
+Under **Map → Scan**, the page **Scan a charge point**: with the camera -
+each frame read by [jsQR](https://github.com/cozmo/jsQR) in the page itself,
+so in every browser that lends a page its camera (over https), Safari on iOS
+and Firefox too - else by pasting or typing what the QR code says. The app
 
 1. takes only an `https` URL;
 2. finds the charge point it names on the map: where the EVSE ID stands is the
@@ -688,8 +689,8 @@ dispute link, the driver is told to dispute the session at the page.
 ## Gaps and open points
 
 - **The app reads the dynamic QR code with the camera only where the browser
-  reads QR codes itself** (`BarcodeDetector`: Chrome on Android, not Safari on
-  iOS or Firefox); elsewhere what it says is pasted or typed. It finds the EVSE
+  lends the page one** - over https, or on localhost; elsewhere what it says is
+  pasted or typed. It finds the EVSE
   ID by guessing where the CPO's `URLTemplate` put it, and a CPO whose web
   payment page is at another host than its QR codes lead to is not paid at
   from the app.

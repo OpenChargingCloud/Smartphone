@@ -6,6 +6,7 @@ import type { Page } from '@node/router';
 import { shell } from '@node/shell';
 import { errorMessage } from '@node/ui';
 import { html, nothing, render, type TemplateResult } from '@node/view';
+import jsQR from 'jsqr';
 
 /** Where the dynamic QR code of a charge point is read in the app, not in the browser. */
 export const scanPath = '/charging/scan';
@@ -71,17 +72,48 @@ export function readQRCode(text: string, locations: ChargingLocation[]): ReadQRC
 }
 
 
-/** A QR code the camera found: of what BarcodeDetector says, the text alone. */
-interface Detector {
-    detect(source: CanvasImageSource): Promise<{ rawValue: string }[]>;
-}
+/** The longer side a frame of the camera is shrunk to before it is read: enough for a QR code held in front of it, and quick on a phone. */
+const frameSide = 640;
 
-type DetectorClass = new (options: { formats: string[] }) => Detector;
+/**
+ * Reads the QR code in what the camera shows now, if one is there: the frame
+ * drawn on a canvas and read by jsQR - in JavaScript, so in every browser that
+ * lends a page its camera, Safari on iOS too, not only where the browser has a
+ * reader of its own. A field, so a test may read frames of its own.
+ */
+export const qrFrames = {
 
-/** The QR code reader of this browser, where it has one: BarcodeDetector, as Chrome on Android has it. */
-function qrDetector(): DetectorClass | null {
-    const found = (globalThis as { BarcodeDetector?: DetectorClass }).BarcodeDetector;
-    return typeof found === 'function' && typeof navigator.mediaDevices?.getUserMedia === 'function' ? found : null;
+    read(video: HTMLVideoElement, canvas: HTMLCanvasElement): string | null {
+
+        const width   = video.videoWidth;
+        const height  = video.videoHeight;
+
+        if (width === 0 || height === 0)
+            return null;
+
+        const scale   = Math.min(1, frameSide / Math.max(width, height));
+        canvas.width  = Math.round(width  * scale);
+        canvas.height = Math.round(height * scale);
+
+        const context = canvas.getContext('2d', { willReadFrequently: true });
+
+        if (context === null)
+            return null;
+
+        context.drawImage(video, 0, 0, canvas.width, canvas.height);
+
+        const image   = context.getImageData(0, 0, canvas.width, canvas.height);
+        const code    = jsQR(image.data, image.width, image.height, { inversionAttempts: 'dontInvert' });
+
+        return code !== null && code.data.trim() !== '' ? code.data : null;
+
+    }
+
+};
+
+/** Whether this browser lends the page a camera: only on https, or on localhost. */
+function hasCamera(): boolean {
+    return typeof navigator.mediaDevices?.getUserMedia === 'function';
 }
 
 
@@ -90,8 +122,8 @@ function qrDetector(): DetectorClass | null {
  * finds the charge point on the map, checks its station as the map does,
  * compares where the code leads with the web payment page the proof of the
  * station names, and only then opens it - told where to hand the session over
- * to this phone, as the map does. Read by the camera where the browser has a
- * reader of QR codes, else pasted as text.
+ * to this phone, as the map does. Read by the camera where the browser lends
+ * the page one, else pasted as text.
  */
 export const scanPage: Page = {
 
@@ -114,7 +146,7 @@ export const scanPage: Page = {
         let scanning   = false;
         let stream:    MediaStream | null = null;
 
-        const Detector = qrDetector();
+        const camera   = hasCamera();
 
 
         function draw(): void {
@@ -125,7 +157,7 @@ export const scanPage: Page = {
 
                     <h2><i class="fa-solid fa-qrcode"></i> The QR code of a charge point</h2>
 
-                    ${Detector !== null ? html`
+                    ${camera ? html`
                         <p>
                             ${scanning
                                   ? html`<button type="button" class="btn stop-scan" @click=${stopCamera}><i class="fa-solid fa-xmark"></i> Stop the camera</button>`
@@ -133,7 +165,7 @@ export const scanPage: Page = {
                         </p>
                         <video class="scan-video" ?hidden=${!scanning} playsinline muted></video>
                     ` : html`
-                        <p class="small muted">This browser reads no QR codes itself: paste what the QR code says, or type it.</p>
+                        <p class="small muted">This browser lends the page no camera: paste what the QR code says, or type it.</p>
                     `}
 
                     <form class="scan-form" @submit=${(event: Event) => { event.preventDefault(); void take(text); }}>
@@ -280,7 +312,7 @@ export const scanPage: Page = {
 
         async function startCamera(): Promise<void> {
 
-            if (Detector === null || scanning)
+            if (!camera || scanning)
                 return;
 
             problem = null;
@@ -305,7 +337,7 @@ export const scanPage: Page = {
             draw();
 
             const video    = content.querySelector<HTMLVideoElement>('video.scan-video');
-            const detector = new Detector({ formats: [ 'qr_code' ] });
+            const canvas   = document.createElement('canvas');
 
             if (video !== null)
                 try
@@ -323,12 +355,11 @@ export const scanPage: Page = {
 
                 try
                 {
-                    const codes = video !== null ? await detector.detect(video) : [];
-                    const first = codes.find(code => code.rawValue.trim() !== '');
+                    const code = video !== null ? qrFrames.read(video, canvas) : null;
 
-                    if (first !== undefined) {
+                    if (code !== null) {
                         stopCamera();
-                        await take(first.rawValue);
+                        await take(code);
                         return;
                     }
                 }

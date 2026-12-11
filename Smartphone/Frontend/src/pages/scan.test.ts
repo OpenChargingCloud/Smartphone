@@ -12,7 +12,7 @@ import type { LocationCheck } from '../api/client.ts';
 import { strict as assert }    from 'node:assert';
 import { after, describe, it } from 'node:test';
 
-const { readQRCode, scanPage } = await import('./scan.ts');
+const { qrFrames, readQRCode, scanPage } = await import('./scan.ts');
 
 after(() => leave());
 
@@ -143,16 +143,16 @@ describe('the dynamic QR code of a charge point', () => {
 
     });
 
-    it('reads it with the camera where the browser has a reader of QR codes, and lets the camera go then', async () => {
+    it('reads it with the camera, frame by frame, and lets the camera go then', async () => {
 
         const stopped: string[] = [];
         const media   = navigator as unknown as { mediaDevices?: unknown };
         const before  = media.mediaDevices;
+        const read    = qrFrames.read;
+        let   frames  = 0;
 
-        (globalThis as Record<string, unknown>).BarcodeDetector = class {
-            constructor(options: { formats: string[] }) { assert.deepEqual(options.formats, [ 'qr_code' ]); }
-            async detect(): Promise<{ rawValue: string }[]> { return [ { rawValue: qrCode } ]; }
-        };
+        // Two frames show no QR code yet, the third one does.
+        qrFrames.read = () => ++frames < 3 ? null : qrCode;
 
         Object.defineProperty(navigator, 'mediaDevices', {
             configurable: true,
@@ -171,25 +171,60 @@ describe('the dynamic QR code of a charge point', () => {
 
             await until(() => root.querySelector('a.web-payment') !== null, 'the QR code the camera saw was not read', 3_000);
 
+            assert.equal(frames, 3);
             assert.deepEqual(stopped, [ 'video' ]);
             assert.ok(root.querySelector<HTMLVideoElement>('video.scan-video')!.hidden, 'the camera is still shown');
 
         }
         finally
         {
-            delete (globalThis as Record<string, unknown>).BarcodeDetector;
+            qrFrames.read = read;
             Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: before });
         }
 
     });
 
-    it('offers no camera where the browser reads no QR codes', async () => {
+    it('reads a frame shrunk, and finds no QR code where it shows none', () => {
 
-        const root = await open(scanPage, '/charging/scan', [ 'map:read', 'charging:read', 'charging:run' ],
-                                smartphone, root => root.querySelector('form.scan-form') !== null);
+        const drawn: number[][] = [];
+        const canvas = {
+            width: 0, height: 0,
+            getContext: () => ({
+                drawImage:    (_: unknown, x: number, y: number, width: number, height: number) => { drawn.push([ x, y, width, height ]); },
+                getImageData: (_x: number, _y: number, width: number, height: number) =>
+                                  ({ width, height, data: new Uint8ClampedArray(width * height * 4).fill(255) })
+            })
+        } as unknown as HTMLCanvasElement;
 
-        assert.equal(root.querySelector('button.scan'), null);
-        assert.match(root.textContent!, /reads no QR codes itself/);
+        assert.equal(qrFrames.read({ videoWidth: 0, videoHeight: 0 } as HTMLVideoElement, canvas), null, 'a camera not started yet was read');
+        assert.deepEqual(drawn, []);
+
+        assert.equal(qrFrames.read({ videoWidth: 1280, videoHeight: 720 } as HTMLVideoElement, canvas), null, 'a white frame showed a QR code');
+        assert.deepEqual(drawn, [ [ 0, 0, 640, 360 ] ]);
+
+    });
+
+    it('offers no camera where the browser lends the page none', async () => {
+
+        const media   = navigator as unknown as { mediaDevices?: unknown };
+        const before  = media.mediaDevices;
+
+        Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: undefined });
+
+        try
+        {
+
+            const root = await open(scanPage, '/charging/scan', [ 'map:read', 'charging:read', 'charging:run' ],
+                                    smartphone, root => root.querySelector('form.scan-form') !== null);
+
+            assert.equal(root.querySelector('button.scan'), null);
+            assert.match(root.textContent!, /lends the page no camera/);
+
+        }
+        finally
+        {
+            Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: before });
+        }
 
     });
 
