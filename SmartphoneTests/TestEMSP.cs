@@ -638,10 +638,14 @@ namespace cloud.charging.open.Smartphone.Tests
                 return Unauthorized(Request);
 
             var now   = DateTimeOffset.UtcNow;
+            var issuerPEM = Misbehave == "badIssuerPEM"
+                                ? "-----BEGIN CERTIFICATE-----\nnot-a-certificate\n-----END CERTIFICATE-----"
+                                : Issuer.ExportCertificatePem();
+
             var json  = new JObject(
                             new JProperty("party",            Party),
                             new JProperty("maxValidityDays",  30),
-                            new JProperty("issuer",           new JObject(new JProperty("pem", Issuer.ExportCertificatePem()))),
+                            new JProperty("issuer",           new JObject(new JProperty("pem", issuerPEM))),
                             new JProperty("tickets",          new JArray(
                                 ticketIds.Where (ticket => ticket.Value == user).
                                           Select(ticket => {

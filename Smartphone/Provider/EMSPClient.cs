@@ -127,16 +127,17 @@ namespace cloud.charging.open.Smartphone.Provider
         #endregion
 
 
-        #region SignUpAsync(Username, EMail, Password, DisplayName)
+        #region SignUpAsync(Username, EMail, Password, DisplayName, CancellationToken = default)
 
         /// <summary>
         /// POST /ext/auth/signup: an account at the provider, made by the phone
         /// and signed in at once.
         /// </summary>
-        public async Task<EMSPAnswer> SignUpAsync(String  Username,
-                                                  String  EMail,
-                                                  String  Password,
-                                                  String  DisplayName)
+        public async Task<EMSPAnswer> SignUpAsync(String             Username,
+                                                  String             EMail,
+                                                  String             Password,
+                                                  String             DisplayName,
+                                                  CancellationToken  CancellationToken  = default)
         {
 
             var (answer, setCookies) = await SendAsync(HTTPMethod.POST,
@@ -147,7 +148,8 @@ namespace cloud.charging.open.Smartphone.Provider
                                                            new JProperty("password",     Password),
                                                            new JProperty("displayName",  DisplayName)
                                                        ),
-                                                       null);
+                                                       null,
+                                                       CancellationToken: CancellationToken);
 
             if (answer.Success)
             {
@@ -162,13 +164,13 @@ namespace cloud.charging.open.Smartphone.Provider
 
         #endregion
 
-        #region SignInAsync()
+        #region SignInAsync(CancellationToken = default)
 
         /// <summary>
         /// POST /ext/auth/login: a session of the account, for what is asked
         /// next.
         /// </summary>
-        public async Task<EMSPAnswer> SignInAsync()
+        public async Task<EMSPAnswer> SignInAsync(CancellationToken CancellationToken = default)
         {
 
             if (username is null || password is null)
@@ -180,7 +182,8 @@ namespace cloud.charging.open.Smartphone.Provider
                                                            new JProperty("login",     username),
                                                            new JProperty("password",  password)
                                                        ),
-                                                       null);
+                                                       null,
+                                                       CancellationToken: CancellationToken);
 
             cookies = answer.Success ? setCookies : null;
 
@@ -194,19 +197,19 @@ namespace cloud.charging.open.Smartphone.Provider
         #endregion
 
 
-        #region TicketsAsync()
+        #region TicketsAsync(CancellationToken = default)
 
         /// <summary>
         /// GET /api/v1/tickets: the provider's name for itself in a ticket, its
         /// ticket issuer, and the tickets of the account.
         /// </summary>
-        public Task<EMSPAnswer> TicketsAsync()
+        public Task<EMSPAnswer> TicketsAsync(CancellationToken CancellationToken = default)
 
-            => SignedInAsync(HTTPMethod.GET, "api/v1/tickets", null);
+            => SignedInAsync(HTTPMethod.GET, "api/v1/tickets", null, CancellationToken);
 
         #endregion
 
-        #region TicketOperatorsAsync()
+        #region TicketOperatorsAsync(CancellationToken = default)
 
         /// <summary>
         /// GET /api/v1/tickets/operators: the roots of the CPOs the provider
@@ -215,108 +218,116 @@ namespace cloud.charging.open.Smartphone.Provider
         /// account: what the list tells is with whom the provider peers, and
         /// so it is given to the apps of its accounts alone.
         /// </summary>
-        public Task<EMSPAnswer> TicketOperatorsAsync()
+        public Task<EMSPAnswer> TicketOperatorsAsync(CancellationToken CancellationToken = default)
 
-            => SignedInAsync(HTTPMethod.GET, "api/v1/tickets/operators", null);
+            => SignedInAsync(HTTPMethod.GET, "api/v1/tickets/operators", null, CancellationToken);
 
         #endregion
 
-        #region TicketIssuersAsync() / TicketStatusAsync()
+        #region TicketIssuersAsync(CancellationToken = default) / TicketStatusAsync(CancellationToken = default)
 
         /// <summary>
         /// GET /api/v1/tickets/issuers: the ticket issuers of the provider, the
         /// one that signs now among them - asked for without the account, as
         /// anybody may: they are public keys (Charging Tickets 0.4, §10.2).
         /// </summary>
-        public async Task<EMSPAnswer> TicketIssuersAsync()
+        public async Task<EMSPAnswer> TicketIssuersAsync(CancellationToken CancellationToken = default)
 
-            => (await SendAsync(HTTPMethod.GET, "api/v1/tickets/issuers", null, null)).Answer;
+            => (await SendAsync(HTTPMethod.GET, "api/v1/tickets/issuers", null, null, CancellationToken: CancellationToken)).Answer;
 
         /// <summary>
         /// GET /api/v1/tickets/status: the status list of the provider's
         /// tickets, a COSE_Sign as application/cose, in the answer's bytes -
         /// asked for without the account, as anybody may: it is signed.
         /// </summary>
-        public async Task<EMSPAnswer> TicketStatusAsync()
+        public async Task<EMSPAnswer> TicketStatusAsync(CancellationToken CancellationToken = default)
 
-            => (await SendAsync(HTTPMethod.GET, "api/v1/tickets/status", null, null, "application/cose")).Answer;
+            => (await SendAsync(HTTPMethod.GET, "api/v1/tickets/status", null, null, "application/cose", CancellationToken)).Answer;
 
         #endregion
 
-        #region AccountKeyAsync(CSR, Label)
+        #region AccountKeyAsync(CSR, Label, CancellationToken = default)
 
         /// <summary>
         /// POST /api/v1/account-keys: an account certificate for the key a
         /// PKCS#10 request is signed with.
         /// </summary>
-        public Task<EMSPAnswer> AccountKeyAsync(String  CSR,
-                                                String  Label)
+        public Task<EMSPAnswer> AccountKeyAsync(String             CSR,
+                                                String             Label,
+                                                CancellationToken  CancellationToken  = default)
 
             => SignedInAsync(HTTPMethod.POST,
                              "api/v1/account-keys",
                              new JObject(
                                  new JProperty("csr",    CSR),
                                  new JProperty("label",  Label)
-                             ));
+                             ),
+                             CancellationToken);
 
         #endregion
 
-        #region RevokeAccountKeyAsync(Id)
+        #region RevokeAccountKeyAsync(Id, CancellationToken = default)
 
         /// <summary>
         /// POST /api/v1/account-keys/{id}/revoke: the account key taken back.
         /// </summary>
-        public Task<EMSPAnswer> RevokeAccountKeyAsync(String Id)
+        public Task<EMSPAnswer> RevokeAccountKeyAsync(String             Id,
+                                                      CancellationToken  CancellationToken  = default)
 
-            => SignedInAsync(HTTPMethod.POST, $"api/v1/account-keys/{Id}/revoke", new JObject());
+            => SignedInAsync(HTTPMethod.POST, $"api/v1/account-keys/{Id}/revoke", new JObject(), CancellationToken);
 
         #endregion
 
-        #region TicketAsync(Request)
+        #region TicketAsync(Request, CancellationToken = default)
 
         /// <summary>
         /// POST /api/v1/tickets: a ticket request, answered with the ticket the
         /// provider signed.
         /// </summary>
-        public Task<EMSPAnswer> TicketAsync(Byte[] Request)
+        public Task<EMSPAnswer> TicketAsync(Byte[]             Request,
+                                            CancellationToken  CancellationToken  = default)
 
             => SignedInAsync(HTTPMethod.POST,
                              "api/v1/tickets",
-                             new JObject(new JProperty("request", Convert.ToBase64String(Request))));
+                             new JObject(new JProperty("request", Convert.ToBase64String(Request))),
+                             CancellationToken);
 
         #endregion
 
-        #region StartAsync(TicketId, Ticket, Request)
+        #region StartAsync(TicketId, Ticket, Request, CancellationToken = default)
 
         /// <summary>
         /// POST /api/v1/tickets/{id}/start: a start request, sent with the
         /// ticket it names - which the provider does not keep - and answered
         /// with the request it countersigned.
         /// </summary>
-        public Task<EMSPAnswer> StartAsync(String  TicketId,
-                                           Byte[]  Ticket,
-                                           Byte[]  Request)
+        public Task<EMSPAnswer> StartAsync(String             TicketId,
+                                           Byte[]             Ticket,
+                                           Byte[]             Request,
+                                           CancellationToken  CancellationToken  = default)
 
             => SignedInAsync(HTTPMethod.POST,
                              $"api/v1/tickets/{TicketId}/start",
                              new JObject(
                                  new JProperty("ticket",   Convert.ToBase64String(Ticket)),
                                  new JProperty("request",  Convert.ToBase64String(Request))
-                             ));
+                             ),
+                             CancellationToken);
 
         #endregion
 
-        #region StopAsync(TicketId, Ticket, Start, Request)
+        #region StopAsync(TicketId, Ticket, Start, Request, CancellationToken = default)
 
         /// <summary>
         /// POST /api/v1/tickets/{id}/stop: a stop request, sent with the ticket
         /// and the countersigned start it names, and answered with the request
         /// it countersigned.
         /// </summary>
-        public Task<EMSPAnswer> StopAsync(String  TicketId,
-                                          Byte[]  Ticket,
-                                          Byte[]  Start,
-                                          Byte[]  Request)
+        public Task<EMSPAnswer> StopAsync(String             TicketId,
+                                          Byte[]             Ticket,
+                                          Byte[]             Start,
+                                          Byte[]             Request,
+                                          CancellationToken  CancellationToken  = default)
 
             => SignedInAsync(HTTPMethod.POST,
                              $"api/v1/tickets/{TicketId}/stop",
@@ -324,11 +335,12 @@ namespace cloud.charging.open.Smartphone.Provider
                                  new JProperty("ticket",   Convert.ToBase64String(Ticket)),
                                  new JProperty("start",    Convert.ToBase64String(Start)),
                                  new JProperty("request",  Convert.ToBase64String(Request))
-                             ));
+                             ),
+                             CancellationToken);
 
         #endregion
 
-        #region StartsOfTicketAsync(TicketId)
+        #region StartsOfTicketAsync(TicketId, CancellationToken = default)
 
         /// <summary>
         /// GET /api/v1/tickets/{id}: the ticket as the provider keeps it, and
@@ -336,35 +348,38 @@ namespace cloud.charging.open.Smartphone.Provider
         /// the operator's answers to the commands, and the session and the
         /// charge detail record the operator pushed for it.
         /// </summary>
-        public Task<EMSPAnswer> StartsOfTicketAsync(String TicketId)
+        public Task<EMSPAnswer> StartsOfTicketAsync(String             TicketId,
+                                                    CancellationToken  CancellationToken  = default)
 
-            => SignedInAsync(HTTPMethod.GET, $"api/v1/tickets/{TicketId}", null);
+            => SignedInAsync(HTTPMethod.GET, $"api/v1/tickets/{TicketId}", null, CancellationToken);
 
         #endregion
 
-        #region RevokeTicketAsync(TicketId)
+        #region RevokeTicketAsync(TicketId, CancellationToken = default)
 
         /// <summary>
         /// POST /api/v1/tickets/{id}/revoke: the ticket taken back - no start
         /// is made with it any more, and it no longer counts among the
         /// account's open tickets.
         /// </summary>
-        public Task<EMSPAnswer> RevokeTicketAsync(String TicketId)
+        public Task<EMSPAnswer> RevokeTicketAsync(String             TicketId,
+                                                  CancellationToken  CancellationToken  = default)
 
-            => SignedInAsync(HTTPMethod.POST, $"api/v1/tickets/{TicketId}/revoke", new JObject());
+            => SignedInAsync(HTTPMethod.POST, $"api/v1/tickets/{TicketId}/revoke", new JObject(), CancellationToken);
 
         #endregion
 
 
-        #region (private) SignedInAsync(Method, Path, Body)
+        #region (private) SignedInAsync(Method, Path, Body, CancellationToken)
 
         /// <summary>
         /// A request with the session of the account: signed in first where
         /// there is none, and once more where the provider says it is over.
         /// </summary>
-        private async Task<EMSPAnswer> SignedInAsync(HTTPMethod  Method,
-                                                     String      Path,
-                                                     JObject?    Body)
+        private async Task<EMSPAnswer> SignedInAsync(HTTPMethod         Method,
+                                                     String             Path,
+                                                     JObject?           Body,
+                                                     CancellationToken  CancellationToken)
         {
 
             for (var attempt = 0; ; attempt++)
@@ -375,7 +390,7 @@ namespace cloud.charging.open.Smartphone.Provider
                 if (session is null)
                 {
 
-                    await signingIn.WaitAsync();
+                    await signingIn.WaitAsync(CancellationToken);
 
                     try
                     {
@@ -386,7 +401,7 @@ namespace cloud.charging.open.Smartphone.Provider
                         if (session is null)
                         {
 
-                            var signedIn = await SignInAsync();
+                            var signedIn = await SignInAsync(CancellationToken);
 
                             if (!signedIn.Success)
                                 return signedIn;
@@ -403,7 +418,7 @@ namespace cloud.charging.open.Smartphone.Provider
 
                 }
 
-                var (answer, _) = await SendAsync(Method, Path, Body, session);
+                var (answer, _) = await SendAsync(Method, Path, Body, session, CancellationToken: CancellationToken);
 
                 if (answer.Status != 401 || attempt > 0)
                     return answer;
@@ -417,13 +432,14 @@ namespace cloud.charging.open.Smartphone.Provider
 
         #endregion
 
-        #region (private) SendAsync(Method, Path, Body, Cookies)
+        #region (private) SendAsync(Method, Path, Body, Cookies, Accept = null, CancellationToken = default)
 
-        private async Task<(EMSPAnswer Answer, String? SetCookies)> SendAsync(HTTPMethod  Method,
-                                                                              String      Path,
-                                                                              JObject?    Body,
-                                                                              String?     Cookies,
-                                                                              String?     Accept  = null)
+        private async Task<(EMSPAnswer Answer, String? SetCookies)> SendAsync(HTTPMethod         Method,
+                                                                              String             Path,
+                                                                              JObject?           Body,
+                                                                              String?            Cookies,
+                                                                              String?            Accept             = null,
+                                                                              CancellationToken  CancellationToken  = default)
         {
 
             try
@@ -443,15 +459,17 @@ namespace cloud.charging.open.Smartphone.Provider
 
                 var response = Method == HTTPMethod.GET
                                    ? await http.GET (path,
-                                                     Accept:          accept,
-                                                     RequestTimeout:  timeout,
-                                                     RequestBuilder:  withCookies)
+                                                     Accept:             accept,
+                                                     RequestTimeout:     timeout,
+                                                     RequestBuilder:     withCookies,
+                                                     CancellationToken:  CancellationToken)
                                    : await http.POST(path,
                                                      Encoding.UTF8.GetBytes((Body ?? new JObject()).ToString(Formatting.None)),
                                                      HTTPContentType.Application.JSON_UTF8,
-                                                     Accept:          accept,
-                                                     RequestTimeout:  timeout,
-                                                     RequestBuilder:  withCookies);
+                                                     Accept:             accept,
+                                                     RequestTimeout:     timeout,
+                                                     RequestBuilder:     withCookies,
+                                                     CancellationToken:  CancellationToken);
 
                 var text      = response.HTTPBodyAsUTF8String;
                 JObject? json = null;
@@ -482,6 +500,10 @@ namespace cloud.charging.open.Smartphone.Provider
 
                 return (new EMSPAnswer(response.HTTPStatusCode.IsSuccessful, status, json, null, response.HTTPBody), CookiesOf(response));
 
+            }
+            catch (OperationCanceledException) when (CancellationToken.IsCancellationRequested)
+            {
+                throw;
             }
             catch (Exception e)
             {

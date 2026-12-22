@@ -184,7 +184,7 @@ namespace cloud.charging.open.Smartphone
                 if (standing.Conditions.WhyNotWritable is String unwritable)
                     return (OfflineTickets(), $"{what}: {unwritable}.");
 
-                var (_, noStatus) = await TicketStatusOfAsync(account);
+                var (_, noStatus) = await TicketStatusOfAsync(account, CancellationToken);
 
                 if (noStatus is not null)
                     Log.Warning(noStatus, "provider", "offline");
@@ -210,7 +210,8 @@ namespace cloud.charging.open.Smartphone
                                                            standing.Conditions,
                                                            OfflineProfile.NotBefore(now),
                                                            profile.NotAfter(now),
-                                                           Offline: true);
+                                                           Offline: true,
+                                                           CancellationToken: CancellationToken);
 
                     if (ticket is null)
                         return (kept, error);
@@ -250,7 +251,7 @@ namespace cloud.charging.open.Smartphone
                 if (provider is not ProviderAccount account)
                     return (null, "This phone has no account at an e-mobility provider.");
 
-                return await TicketStatusOfAsync(account);
+                return await TicketStatusOfAsync(account, CancellationToken);
 
             }
             finally
@@ -761,18 +762,19 @@ namespace cloud.charging.open.Smartphone
 
         #endregion
 
-        #region (private) TicketStatusOfAsync(Account)
+        #region (private) TicketStatusOfAsync(Account, CancellationToken)
 
-        private async Task<(TicketStatusList? Status, String? Error)> TicketStatusOfAsync(ProviderAccount Account)
+        private async Task<(TicketStatusList? Status, String? Error)> TicketStatusOfAsync(ProviderAccount    Account,
+                                                                                          CancellationToken  CancellationToken  = default)
         {
 
             // The roots of the provider's CPOs, read again with every status
             // list (Charging Tickets 0.4, §10.2) - and the challenges of the
             // stations not proven yet checked against them.
-            await ReadOperatorRootsAsync(Account);
+            await ReadOperatorRootsAsync(Account, CancellationToken);
 
             var client        = ClientOf(Account);
-            var issuersAsked  = await client.TicketIssuersAsync();
+            var issuersAsked  = await client.TicketIssuersAsync(CancellationToken);
 
             if (!issuersAsked.Success || issuersAsked.JSON is not JObject issuersJSON)
                 return (null, $"{Account.Party} did not say its ticket issuers: {issuersAsked.Problem}");
@@ -812,7 +814,7 @@ namespace cloud.charging.open.Smartphone
             if (issuers.Count == 0)
                 return (null, $"{Account.Party} named no ticket issuer this phone can check a status list by.");
 
-            var statusAsked = await client.TicketStatusAsync();
+            var statusAsked = await client.TicketStatusAsync(CancellationToken);
 
             if (!statusAsked.Success || statusAsked.Body is not { Length: > 0 } signed)
                 return (null, $"{Account.Party} gave no status list of its tickets: {statusAsked.Problem}");
@@ -838,7 +840,7 @@ namespace cloud.charging.open.Smartphone
 
         #endregion
 
-        #region (private) ReadOperatorRootsAsync(Account)
+        #region (private) ReadOperatorRootsAsync(Account, CancellationToken)
 
         /// <summary>
         /// The roots of the CPOs the provider knows, read and kept - those that
@@ -847,10 +849,11 @@ namespace cloud.charging.open.Smartphone
         /// provider gives none, the roots read before are kept: each believed
         /// until its "notAfter".
         /// </summary>
-        private async Task ReadOperatorRootsAsync(ProviderAccount Account)
+        private async Task ReadOperatorRootsAsync(ProviderAccount    Account,
+                                                  CancellationToken  CancellationToken  = default)
         {
 
-            var asked = await ClientOf(Account).TicketOperatorsAsync();
+            var asked = await ClientOf(Account).TicketOperatorsAsync(CancellationToken);
 
             if (!asked.Success || asked.JSON is not JObject json)
             {

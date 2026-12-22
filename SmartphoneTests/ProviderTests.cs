@@ -1518,6 +1518,112 @@ namespace cloud.charging.open.Smartphone.Tests
 
         #endregion
 
+        #region PlainHTTPAwayFromLoopbackIsRefused()
+
+        /// <summary>
+        /// Plain HTTP is refused for an e-mobility provider on any host other
+        /// than loopback: passwords, sessions and the ticket issuer certificate
+        /// do not travel in the clear over a network.
+        /// </summary>
+        [Test]
+        public async Task PlainHTTPAwayFromLoopbackIsRefused()
+        {
+
+            using var admin = await SignedInAs(User_Id.Parse("admin1"), "systemadmin");
+
+            var (signUpStatus, signUpError) = await Send(admin, HttpMethod.Post, "api/v1/provider/signup", new { url = "http://emsp.example.org/", username = "phone1", email = "phone1@example.org" });
+            var (signInStatus, signInError) = await Send(admin, HttpMethod.Post, "api/v1/provider/signin", new { url = "http://emsp.example.org/", username = "phone1", password = "secret" });
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(signUpStatus,                              Is.EqualTo(HttpStatusCode.BadRequest), signUpError.ToString());
+                Assert.That(signUpError["error"]?.Value<String>(),     Does.Contain("https"));
+                Assert.That(signInStatus,                              Is.EqualTo(HttpStatusCode.BadRequest), signInError.ToString());
+                Assert.That(signInError["error"]?.Value<String>(),     Does.Contain("https"));
+                Assert.That(File.Exists(AccountFile),                  Is.False);
+            }
+
+        }
+
+        #endregion
+
+        #region AnUnreadableTicketIssuerIsRefusedAndNeverOverwritesTheAccount()
+
+        /// <summary>
+        /// A provider whose ticket issuer certificate cannot be read is
+        /// refused at sign-up - and when it sends an unreadable issuer later,
+        /// the phone keeps the valid issuer in account.json intact rather than
+        /// overwriting it or throwing.
+        /// </summary>
+        [Test]
+        public async Task AnUnreadableTicketIssuerIsRefusedAndNeverOverwritesTheAccount()
+        {
+
+            emsp!.Misbehave = "badIssuerPEM";
+
+            using var admin = await SignedInAs(User_Id.Parse("admin1"), "systemadmin");
+
+            var (signUpStatus, signUpError) = await Send(admin, HttpMethod.Post, "api/v1/provider/signup", new { url = emsp.URL, username = "phone1", email = "phone1@example.org" });
+
+            Assert.That(signUpStatus,                          Is.EqualTo(HttpStatusCode.BadGateway), signUpError.ToString());
+            Assert.That(signUpError["error"]?.Value<String>(), Does.Contain("cannot be read"));
+            Assert.That(File.Exists(AccountFile),              Is.False, "no account file is written for an unreadable issuer");
+
+            // Now sign up cleanly, then simulate a broken issuer rotation.
+            emsp.Misbehave = null;
+
+            var (okStatus, okJSON) = await Send(admin, HttpMethod.Post, "api/v1/provider/signup", new { url = emsp.URL, username = "phone2", email = "phone2@example.org" });
+            Assert.That(okStatus, Is.EqualTo(HttpStatusCode.OK), okJSON.ToString());
+
+            var validIssuerBefore = JObject.Parse(File.ReadAllText(AccountFile))["issuer"]!.Value<String>()!;
+
+            emsp.Misbehave = "badIssuerPEM";
+
+            var (standing, standingError) = await smartphone!.StandingAtProviderAsync();
+
+            var issuerAfter = JObject.Parse(File.ReadAllText(AccountFile))["issuer"]!.Value<String>()!;
+
+            using (Assert.EnterMultipleScope())
+            {
+                Assert.That(standing,                   Is.Not.Null);
+                Assert.That(standingError,              Does.Contain("cannot be read"));
+                Assert.That(issuerAfter,                Is.EqualTo(validIssuerBefore), "account.json kept its previous valid issuer");
+                Assert.That(smartphone.ProviderAccount, Is.Not.Null);
+                Assert.That(smartphone.ProviderAccount!.IssuerPEM, Is.EqualTo(validIssuerBefore));
+            }
+
+            // StandingFromProviderAsync also does not throw on a bad issuer.
+            smartphone.ProviderReportInterval = TimeSpan.Zero;
+            await Assert.DoesNotThrowAsync(() => smartphone.StandingFromProviderAsync());
+
+        }
+
+        #endregion
+
+        #region AskingTheProviderHonoursCancellation()
+
+        /// <summary>
+        /// A cancelled token stops asking the provider before a request is
+        /// sent.
+        /// </summary>
+        [Test]
+        public async Task AskingTheProviderHonoursCancellation()
+        {
+
+            var (admin, driver) = await WithAnAccount();
+
+            using var _admin  = admin;
+            using var _driver = driver;
+
+            using var cancelled = new CancellationTokenSource();
+            cancelled.Cancel();
+
+            await Assert.ThrowsAsync<TaskCanceledException>(() => smartphone!.StandingAtProviderAsync(cancelled.Token));
+
+        }
+
+        #endregion
+
     }
 
 }

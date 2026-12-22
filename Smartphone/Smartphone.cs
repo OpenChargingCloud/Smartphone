@@ -145,14 +145,15 @@ namespace cloud.charging.open.Smartphone
 
         /// <summary>
         /// The security headers the web interface is served with: the node's
-        /// strict ones, and on top what the map needs - images from
-        /// <see cref="MapTileServer"/>, and the browser's position for "where
-        /// am I", asked by this page only.
+        /// strict ones, and on top what the map and QR scanner need - images
+        /// from <see cref="MapTileServer"/>, the camera for scanning the
+        /// dynamic QR code of a charge point, and the browser's position for
+        /// "where am I", asked by this page only.
         /// </summary>
         public static readonly      SecurityHeaderOptions  FrontendSecurityHeaders  = SecurityHeaderOptions.Default with {
                                                                                           ContentSecurityPolicy  = SecurityHeaderOptions.DefaultContentSecurityPolicy.
                                                                                                                        Replace("img-src 'self' data:", $"img-src 'self' data: {MapTileServer}"),
-                                                                                          PermissionsPolicy      = "camera=(), microphone=(), geolocation=(self)"
+                                                                                          PermissionsPolicy      = "camera=(self), microphone=(), geolocation=(self)"
                                                                                       };
 
         #endregion

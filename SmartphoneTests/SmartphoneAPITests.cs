@@ -378,9 +378,10 @@ namespace cloud.charging.open.Smartphone.Tests
 
         /// <summary>
         /// The pages of the web interface may load the map's tiles from
-        /// OpenStreetMap and ask the browser where it is - and nothing else
-        /// they might not before: scripts and styles are this smartphone's
-        /// alone, as on every node.
+        /// OpenStreetMap, ask the browser where it is, and open the camera to
+        /// scan the QR code of a charge point - and nothing else they might not
+        /// before: scripts and styles are this smartphone's alone, as on every
+        /// node, and the microphone stays off.
         /// </summary>
         [Test]
         public async Task ItsPagesMayLoadTheTilesAndAskWhereTheyAre()
@@ -403,7 +404,8 @@ namespace cloud.charging.open.Smartphone.Tests
                 Assert.That(policy,       Does.Contain("style-src 'self';"));
                 Assert.That(policy,       Does.Contain("connect-src 'self';"));
                 Assert.That(permissions,  Does.Contain("geolocation=(self)"));
-                Assert.That(permissions,  Does.Contain("camera=()"));
+                Assert.That(permissions,  Does.Contain("camera=(self)"));
+                Assert.That(permissions,  Does.Contain("microphone=()"));
             });
 
         }

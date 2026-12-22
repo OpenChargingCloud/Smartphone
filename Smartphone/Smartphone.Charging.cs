@@ -204,7 +204,7 @@ namespace cloud.charging.open.Smartphone
 
                     // Nothing was started with it: taken back, so that it no
                     // longer counts among the account's open tickets.
-                    await RevokeUnusedTicketAsync(ticket);
+                    await RevokeUnusedTicketAsync(ticket, CancellationToken);
 
                     return ChargingStart.Refused(ChargingRefusal.Provider, problem ?? "The e-mobility provider started nothing.");
 

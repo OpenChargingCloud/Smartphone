@@ -174,15 +174,19 @@ good everywhere.
 
 **Open.** The dynamic QR code of OCPP 2.1 (use case C25, see
 [B1 of ad hoc charging](AdHocChargingAtTheCPO.md#b1---cpo-the-charge-point-shows-a-qr-code-that-changes))
-leads to the CPO's **ad hoc** web payment page: an EMP's driver who scans it
-with the camera ends up paying ad hoc, not through the EMP. The app has no
-scanner of its own yet. What it would take:
+leads to the CPO's **ad hoc** web payment page. The app now has a camera QR
+scanner (`/charging/scan`, using `jsQR`) that verifies the station's proof and
+opens that ad hoc web payment page with a hand-over link — but starting a
+session **through the EMP** from a dynamic QR code is still open. What it would
+take:
 
-1. **[App]** The app reads the QR code itself and takes the EVSE out of it. But
-   the URL is the CPO's own template (`URLTemplate`): where the EVSE ID is in
-   it - and whether `{evseId}` is in it at all - is not standardized.
-2. **[App]** It finds that EVSE on the map and checks its station as in
-   [Path A](#path-a---choosing-a-charging-station-on-the-map).
+1. **[App]** Reuse the scanner's EVSE extraction (which already looks for the
+   EVSE ID across path segments and query values, though `URLTemplate` is the
+   CPO's own and not standardized) to offer starting through the EMP alongside
+   ad hoc payment.
+2. **[App]** Find that EVSE on the map and check its station as in
+   [Path A](#path-a---choosing-a-charging-station-on-the-map) (already done by
+   `/charging/scan`).
 3. **[App → EMP → CPO]** The one-time password as **proof of presence**:
    carried in the start request - signed by the ticket key, so that the EMP
    cannot swap it -, passed on by the EMP with `START_SESSION`, and checked by
