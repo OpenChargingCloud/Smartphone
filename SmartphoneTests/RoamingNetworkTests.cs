@@ -35,6 +35,8 @@ using cloud.charging.open.protocols.WWCP.Node.TestKit;
 using cloud.charging.open.protocols.WWCP.POI;
 
 using cloud.charging.open.Smartphone.Charging;
+using org.GraphDefined.Vanaheimr.COSE;
+using org.GraphDefined.Vanaheimr.MetrologicalCBOR;
 
 #endregion
 
@@ -697,7 +699,7 @@ namespace cloud.charging.open.Smartphone.Tests
                 Assert.That(dcEVSE["energyMeter"]!["serialNumber"]!.Value<String>(),             Is.EqualTo("DC-2026-001"));
                 Assert.That(dcEVSE["energyMeter"]!["signatureMethods"]!.Values<String>(),        Is.EqualTo(new[] { "OCMF" }));
                 Assert.That(dcEVSE["energyMeter"]!["publicKeys"]![0]!["key"]!.Value<String>(),   Is.EqualTo(network!.DCMeterKey));
-                Assert.That(dcEVSE["energyMeter"]!["publicKeys"]![0]!["algorithm"]!.Value<String>(),  Is.EqualTo("secp256r1"));
+                Assert.That(dcEVSE["energyMeter"]!["publicKeys"]![0]!["algorithm"]!.Value<String>(),  Is.EqualTo("ECDSA-secp256r1"));
                 Assert.That(acEVSE["energyMeter"]!["publicKeys"]![0]!["key"]!.Value<String>(),   Is.EqualTo(network.ACMeterKey));
 
             }

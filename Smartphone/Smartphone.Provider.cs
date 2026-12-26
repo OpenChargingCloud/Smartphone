@@ -24,7 +24,7 @@ using System.Security.Cryptography.X509Certificates;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 
-using COSEAlgorithm = org.GraphDefined.Vanaheimr.Illias.COSEAlgorithm;
+using COSEAlgorithm = org.GraphDefined.Vanaheimr.COSE.COSEAlgorithm;
 
 using cloud.charging.open.protocols.WWCP.Node;
 

@@ -29,6 +29,8 @@ using Org.BouncyCastle.X509;
 using org.GraphDefined.Vanaheimr.Illias;
 
 using cloud.charging.open.Smartphone.Provider;
+using org.GraphDefined.Vanaheimr.COSE;
+using org.GraphDefined.Vanaheimr.MetrologicalCBOR;
 
 using SharedTicket      = cloud.charging.open.protocols.WWCP.ChargingTickets.ChargingTicket;
 using TicketStatusList  = cloud.charging.open.protocols.WWCP.ChargingTickets.TicketStatusList;

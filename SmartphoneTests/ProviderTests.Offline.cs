@@ -27,6 +27,7 @@ using NUnit.Framework;
 using org.GraphDefined.Vanaheimr.Illias;
 
 using cloud.charging.open.Smartphone.Provider;
+using org.GraphDefined.Vanaheimr.MetrologicalCBOR;
 
 #endregion
 

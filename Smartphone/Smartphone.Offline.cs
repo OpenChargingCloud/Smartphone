@@ -25,8 +25,8 @@ using Newtonsoft.Json.Linq;
 
 using Org.BouncyCastle.Crypto;
 
-using COSEAlgorithm     = org.GraphDefined.Vanaheimr.Illias.COSEAlgorithm;
-using COSESign          = org.GraphDefined.Vanaheimr.Illias.COSESign;
+using COSEAlgorithm     = org.GraphDefined.Vanaheimr.COSE.COSEAlgorithm;
+using COSESign          = org.GraphDefined.Vanaheimr.COSE.COSESign;
 using BCX509Certificate = Org.BouncyCastle.X509.X509Certificate;
 using SharedTicket      = cloud.charging.open.protocols.WWCP.ChargingTickets.ChargingTicket;
 using TicketStatusList  = cloud.charging.open.protocols.WWCP.ChargingTickets.TicketStatusList;

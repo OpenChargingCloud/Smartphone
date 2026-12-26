@@ -38,6 +38,8 @@ using cloud.charging.open.protocols.WWCP.Node.TestKit;
 using cloud.charging.open.Smartphone.Charging;
 using cloud.charging.open.Smartphone.Map;
 using cloud.charging.open.Smartphone.Provider;
+using org.GraphDefined.Vanaheimr.COSE;
+using org.GraphDefined.Vanaheimr.MetrologicalCBOR;
 
 #endregion
 

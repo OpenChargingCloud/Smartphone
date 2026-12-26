@@ -38,6 +38,8 @@ using org.GraphDefined.Vanaheimr.Hermod;
 using org.GraphDefined.Vanaheimr.Hermod.HTTP;
 
 using cloud.charging.open.Smartphone.Provider;
+using org.GraphDefined.Vanaheimr.COSE;
+using org.GraphDefined.Vanaheimr.MetrologicalCBOR;
 
 using TicketStatusList = cloud.charging.open.protocols.WWCP.ChargingTickets.TicketStatusList;
 

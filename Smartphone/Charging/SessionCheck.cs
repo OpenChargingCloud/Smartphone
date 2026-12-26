@@ -27,6 +27,7 @@ using org.GraphDefined.Vanaheimr.Illias;
 using cloud.charging.open.chargy.Formats.OCMF;
 using cloud.charging.open.protocols.WWCP.POI;
 using cloud.charging.open.Smartphone.Roaming;
+using org.GraphDefined.Vanaheimr.COSE;
 
 using ChargyDictionary  = cloud.charging.open.chargy.I18NDictionary;
 using ChargyResult      = cloud.charging.open.chargy.VerificationResult;
